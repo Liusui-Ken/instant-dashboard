@@ -1,0 +1,316 @@
+import type { Agg, Column, Dataset, Filters, Grain, Value } from './types';
+
+export const DAY = 86_400_000;
+export const OTHER = 'Other';
+export const BLANK = '(blank)';
+
+export function applyFilters(ds: Dataset, f: Filters, dateCol: number | null): Value[][] {
+  const cats = Object.entries(f.cats)
+    .filter(([, vals]) => vals.length > 0)
+    .map(([k, vals]) => [Number(k), new Set(vals)] as const);
+  return ds.rows.filter((row) => {
+    if (f.range && dateCol !== null) {
+      const t = row[dateCol];
+      if (typeof t !== 'number' || t < f.range[0] || t >= f.range[1]) return false;
+    }
+    for (const [col, set] of cats) {
+      if (!set.has(categoryKey(row[col]))) return false;
+    }
+    return true;
+  });
+}
+
+export function categoryKey(v: Value): string {
+  return v === null || v === '' ? BLANK : String(v);
+}
+
+/** `count` counts rows (blank measure cells included); the others ignore blanks. */
+export function aggregate(values: Value[], agg: Agg): number | null {
+  if (agg === 'count') return values.length;
+  let n = 0;
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const v of values) {
+    if (typeof v !== 'number') continue;
+    n++;
+    sum += v;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (agg === 'sum') return sum;
+  if (n === 0) return null;
+  if (agg === 'avg') return sum / n;
+  return agg === 'min' ? min : max;
+}
+
+function measureOf(row: Value[], measure: number | null): Value {
+  return measure === null ? 1 : row[measure];
+}
+
+export interface Bar {
+  key: string;
+  value: number | null;
+}
+
+/**
+ * Groups rows by a category and aggregates the measure, largest first.
+ * Groups past `limit` are folded into "Other", aggregated from their raw values
+ * (so an average of "Other" is a true average, not an average of averages).
+ */
+export function groupBy(rows: Value[][], dim: number, measure: number | null, agg: Agg, limit = 10): Bar[] {
+  const groups = new Map<string, Value[]>();
+  for (const row of rows) {
+    const k = categoryKey(row[dim]);
+    let g = groups.get(k);
+    if (!g) groups.set(k, (g = []));
+    g.push(measureOf(row, measure));
+  }
+  const all = [...groups.entries()]
+    .map(([key, vals]) => ({ key, vals, value: aggregate(vals, agg) }))
+    .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
+  if (all.length <= limit) return all.map(({ key, value }) => ({ key, value }));
+  const head = all.slice(0, limit - 1);
+  const rest = all.slice(limit - 1).flatMap((g) => g.vals);
+  return [...head.map(({ key, value }) => ({ key, value })), { key: OTHER, value: aggregate(rest, agg) }];
+}
+
+/**
+ * The series a split-by column is allowed to show, ranked on the *whole* dataset,
+ * so that filtering never re-ranks (and therefore never re-colors) a series.
+ */
+export function topKeys(ds: Dataset, dim: number, limit: number): string[] {
+  const counts = new Map<string, number>();
+  for (const row of ds.rows) {
+    const k = categoryKey(row[dim]);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([k]) => k);
+}
+
+export function bucketStart(t: number, grain: Grain): number {
+  const d = new Date(t);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  switch (grain) {
+    case 'day':
+      return Date.UTC(y, m, d.getUTCDate());
+    case 'week': {
+      const day = Date.UTC(y, m, d.getUTCDate());
+      const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
+      return day - dow * DAY;
+    }
+    case 'month':
+      return Date.UTC(y, m, 1);
+    case 'quarter':
+      return Date.UTC(y, m - (m % 3), 1);
+    case 'year':
+      return Date.UTC(y, 0, 1);
+  }
+}
+
+export function nextBucket(t: number, grain: Grain): number {
+  const d = new Date(t);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  switch (grain) {
+    case 'day':
+      return t + DAY;
+    case 'week':
+      return t + 7 * DAY;
+    case 'month':
+      return Date.UTC(y, m + 1, 1);
+    case 'quarter':
+      return Date.UTC(y, m + 3, 1);
+    case 'year':
+      return Date.UTC(y + 1, 0, 1);
+  }
+}
+
+/** Picks a grain that gives a readable number of points (roughly 12-60). */
+export function autoGrain(min: number, max: number): Grain {
+  const days = (max - min) / DAY;
+  if (days <= 60) return 'day';
+  if (days <= 366) return 'week';
+  if (days <= 366 * 5) return 'month';
+  if (days <= 366 * 15) return 'quarter';
+  return 'year';
+}
+
+export function dateExtent(rows: Value[][], col: number): [number, number] | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const row of rows) {
+    const t = row[col];
+    if (typeof t !== 'number') continue;
+    if (t < min) min = t;
+    if (t > max) max = t;
+  }
+  return min === Infinity ? null : [min, max];
+}
+
+export interface Series {
+  key: string;
+  values: (number | null)[];
+}
+
+export interface TimeSeries {
+  buckets: number[];
+  series: Series[];
+}
+
+/**
+ * Aggregates the measure per time bucket. Every bucket between the first and last
+ * is present: empty buckets are 0 for sum/count (nothing sold that week) and a gap
+ * for avg/min/max (there is no average of nothing).
+ */
+export function timeSeries(
+  rows: Value[][],
+  dateCol: number,
+  measure: number | null,
+  agg: Agg,
+  grain: Grain,
+  split?: { col: number; keys: string[] },
+): TimeSeries {
+  const ext = dateExtent(rows, dateCol);
+  if (!ext) return { buckets: [], series: [] };
+  const buckets: number[] = [];
+  for (let t = bucketStart(ext[0], grain); t <= ext[1]; t = nextBucket(t, grain)) buckets.push(t);
+  const index = new Map(buckets.map((b, i) => [b, i]));
+  const keys = split ? [...split.keys] : ['value'];
+  const keySet = new Set(keys);
+  let hasOther = false;
+  const cells = new Map<string, Value[][]>();
+  for (const row of rows) {
+    const t = row[dateCol];
+    if (typeof t !== 'number') continue;
+    let key = 'value';
+    if (split) {
+      key = categoryKey(row[split.col]);
+      if (!keySet.has(key)) {
+        key = OTHER;
+        hasOther = true;
+      }
+    }
+    let grid = cells.get(key);
+    if (!grid) cells.set(key, (grid = buckets.map(() => [])));
+    grid[index.get(bucketStart(t, grain))!].push(measureOf(row, measure));
+  }
+  if (hasOther) keys.push(OTHER);
+  const zeroFill = agg === 'sum' || agg === 'count';
+  const series = keys
+    .filter((k) => cells.has(k))
+    .map((key) => ({
+      key,
+      values: cells.get(key)!.map((vals) => (vals.length ? aggregate(vals, agg) : zeroFill ? 0 : null)),
+    }));
+  return { buckets, series };
+}
+
+/** Rows for a category x split chart: one series per split key, aligned to the x categories. */
+export function crossTab(
+  rows: Value[][],
+  dim: number,
+  measure: number | null,
+  agg: Agg,
+  split: { col: number; keys: string[] },
+  limit = 10,
+): { categories: string[]; series: Series[] } {
+  const categories = groupBy(rows, dim, measure, agg, limit).map((b) => b.key);
+  const catSet = new Set(categories);
+  const keySet = new Set(split.keys);
+  const cells = new Map<string, Map<string, Value[]>>();
+  for (const row of rows) {
+    let c = categoryKey(row[dim]);
+    if (!catSet.has(c)) c = OTHER;
+    let s = categoryKey(row[split.col]);
+    if (!keySet.has(s)) s = OTHER;
+    let byCat = cells.get(s);
+    if (!byCat) cells.set(s, (byCat = new Map()));
+    let vals = byCat.get(c);
+    if (!vals) byCat.set(c, (vals = []));
+    vals.push(measureOf(row, measure));
+  }
+  const keys = [...split.keys, OTHER].filter((k) => cells.has(k));
+  const series = keys.map((key) => ({
+    key,
+    values: categories.map((c) => {
+      const vals = cells.get(key)!.get(c);
+      return vals ? aggregate(vals, agg) : null;
+    }),
+  }));
+  return { categories, series };
+}
+
+// ---------- picking sensible defaults ----------
+
+/** Per-unit and ratio columns: adding them up across rows is meaningless, so they default to an average. */
+const AVG_HINT = /price|rate|ratio|percent|pct|%|avg|average|mean|score|rating|age\b|margin|temp|\bcp[acm]\b|\bctr\b|\broas\b|\bper\b/i;
+/** Headline measures, most important first. */
+const MEASURE_TIERS = [/revenue|sales|amount|total|income/i, /profit|spend/i, /units|qty|quantity|orders|conversions/i, /cost|value|clicks/i];
+const tier = (c: Column) => {
+  const i = MEASURE_TIERS.findIndex((re) => re.test(c.name));
+  return i === -1 ? MEASURE_TIERS.length : i;
+};
+const NOT_MEASURE = /(^|\b|_)id$|^id\b|year|zip|postal|code|phone|number$|no\.?$/i;
+
+export function defaultAgg(col: Column): Agg {
+  return AVG_HINT.test(col.name) ? 'avg' : 'sum';
+}
+
+export function pickMeasures(ds: Dataset, max = 3): Column[] {
+  const nums = ds.columns.filter((c) => c.type === 'number' && !NOT_MEASURE.test(c.name));
+  const varying = nums.filter((c) => new Set(ds.rows.slice(0, 500).map((r) => r[c.index])).size > 1);
+  const ranked = [...varying].sort((a, b) => tier(a) - tier(b) || a.index - b.index);
+  return ranked.slice(0, max);
+}
+
+export function distinctCount(ds: Dataset, col: number): number {
+  return new Set(ds.rows.map((r) => categoryKey(r[col]))).size;
+}
+
+/** Categories worth a breakdown chart: more than one value, few enough to read. */
+export function pickDimensions(ds: Dataset, max = 2): Column[] {
+  return ds.columns
+    .filter((c) => c.type === 'category')
+    .map((c) => ({ c, n: distinctCount(ds, c.index) }))
+    .filter(({ n }) => n >= 2 && n <= 60)
+    .sort((a, b) => Number(b.n <= 12) - Number(a.n <= 12) || a.c.index - b.c.index)
+    .slice(0, max)
+    .map(({ c }) => c);
+}
+
+export function pickDateColumn(ds: Dataset): Column | null {
+  return ds.columns.find((c) => c.type === 'date') ?? null;
+}
+
+// ---------- KPI tiles ----------
+
+export interface Kpi {
+  label: string;
+  value: number | null;
+  /** Fractional change vs the previous period, or null when no fair comparison exists. */
+  delta: number | null;
+}
+
+/**
+ * A delta is only shown when the data fully covers the previous period of the same length.
+ * Comparing against a half-empty period would show a fake surge at the start of the data.
+ */
+export function previousRange(range: [number, number], extent: [number, number] | null): [number, number] | null {
+  if (!extent) return null;
+  const len = range[1] - range[0];
+  const prev: [number, number] = [range[0] - len, range[0]];
+  return bucketStart(extent[0], 'day') <= prev[0] ? prev : null;
+}
+
+export function kpi(label: string, rows: Value[][], prevRows: Value[][] | null, measure: number | null, agg: Agg): Kpi {
+  const pick = (rs: Value[][]) => rs.map((r) => measureOf(r, measure));
+  const value = aggregate(pick(rows), agg);
+  let delta: number | null = null;
+  if (prevRows && prevRows.length > 0 && value !== null) {
+    const prev = aggregate(pick(prevRows), agg);
+    if (prev !== null && prev !== 0) delta = (value - prev) / Math.abs(prev);
+  }
+  return { label, value, delta };
+}

@@ -1,0 +1,55 @@
+# Instant Dashboard
+
+**Drop a CSV or Excel file and get an interactive dashboard in seconds: KPI cards, trend and breakdown charts, filters, a chart builder and clean exports.** Everything runs in the browser, so the file is never uploaded anywhere.
+
+**[▶ Live demo](https://liusui-ken.github.io/instant-dashboard/)** · open with sample data: [sales](https://liusui-ken.github.io/instant-dashboard/?demo=sales) · [marketing](https://liusui-ken.github.io/instant-dashboard/?demo=marketing)
+
+![Dashboard, light mode](docs/screenshot-light.png)
+
+## What it does
+
+- **Reads real-world spreadsheets.** CSV, TSV, XLSX, XLS and ODS, including multi-sheet workbooks. It handles `$1,234.50`, `12%`, `(300)` accounting negatives, `31/01/2024` vs `01/31/2024`, month names, blank and duplicate headers, and zip codes with leading zeros.
+- **Detects column types on its own** (date, number, category, text), with a Columns panel to override any of them. Cells it couldn't read are counted and shown.
+- **Builds the dashboard for you.** It picks headline measures (revenue before cost, averages for prices and ratings), a trend over time at a sensible granularity, and breakdowns by the most useful categories.
+- **One filter row drives everything.** Date presets (last 30/90 days, last 12 months, year to date, custom) and searchable multi-select filters for each category. KPI cards compare against the previous period of the same length, and only when the data fully covers that period.
+- **Chart builder.** Group by any date or category, choose a measure and aggregation (total, average, min, max, count), split by a second category, and pick day/week/month/quarter/year.
+- **Exports.** Filtered rows to CSV (protected against spreadsheet formula injection) or to Excel with real date cells. Any chart to PNG.
+- **Accessible and responsive.** Every chart has a table view. The color palette is checked for color-blind safety. Light and dark mode, keyboard focus states, and it works on phones.
+
+| Dark mode | Mobile |
+|---|---|
+| ![Dark mode](docs/screenshot-dark.png) | ![Mobile](docs/screenshot-mobile.png) |
+
+## Try it
+
+- Open the live demo and click a sample, or drop your own file.
+- Demo links: `?demo=sales` (4,834 orders, CSV) and `?demo=marketing` (2-sheet Excel workbook).
+
+## Run locally
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # 29 unit tests
+npm run build      # static site in dist/ (deploy anywhere, e.g. GitHub Pages)
+```
+
+Sample data is generated deterministically by `node scripts/make-samples.mjs`.
+
+## Tech
+
+React 19 + TypeScript, Vite, Apache ECharts, Papa Parse, SheetJS, Vitest.
+
+```
+src/lib/infer.ts      number/date parsing, type detection
+src/lib/aggregate.ts  filters, group-by with "Other" folding, time series, KPIs
+src/lib/export.ts     CSV/Excel export
+src/lib/charts.ts     chart options, theme tokens, table views
+src/components/       UI
+```
+
+The data logic is plain TypeScript with no UI dependencies, so it is fully unit-tested. Each test names the business reason behind it, for example "a month with no sales shows as zero" or "the average of 'Other' is a true average, not an average of averages".
+
+## Customizing for your business
+
+This is a template I adapt for clients: your branding, fixed KPIs and targets, connections to Google Sheets, a database or an API, scheduled email reports, and user log-in.
