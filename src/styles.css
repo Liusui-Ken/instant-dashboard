@@ -339,6 +339,31 @@ h3 {
   color: var(--bad);
   margin: 10px 0 0;
 }
+.link-form {
+  margin-top: 16px;
+}
+.link-form label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.link-row {
+  display: flex;
+  gap: 8px;
+}
+.link-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.link-form .sub {
+  margin: 6px 0 0;
+}
 .samples {
   margin-top: 32px;
 }

@@ -14,14 +14,16 @@ export const SAMPLES: Sample[] = [
 
 interface Props {
   onFile: (f: File) => void;
+  onLink: (link: string) => void;
   onSample: (s: Sample) => void;
   busy: boolean;
   error: string | null;
 }
 
-export function Landing({ onFile, onSample, busy, error }: Props) {
+export function Landing({ onFile, onLink, onSample, busy, error }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
+  const [link, setLink] = useState('');
 
   return (
     <main className="landing">
@@ -72,6 +74,23 @@ export function Landing({ onFile, onSample, busy, error }: Props) {
           </p>
         )}
       </div>
+
+      <form
+        className="link-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (link.trim()) onLink(link.trim());
+        }}
+      >
+        <label htmlFor="link">Or open a link</label>
+        <div className="link-row">
+          <input id="link" type="url" placeholder="Google Sheet, or a link to a .csv / .xlsx file" value={link} onChange={(e) => setLink(e.target.value)} />
+          <button className="btn" type="submit" disabled={busy || !link.trim()}>
+            Open
+          </button>
+        </div>
+        <p className="sub">Bookmark the dashboard once it opens: it loads the latest data from the link every time.</p>
+      </form>
 
       <section className="samples" aria-labelledby="samples-h">
         <h2 id="samples-h">No file handy? Try a sample</h2>
