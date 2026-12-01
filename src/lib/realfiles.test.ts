@@ -1,0 +1,128 @@
+// Files the way customers actually export them. Each case was a real failure before it was
+// fixed: the dashboard either showed a wrong number with no warning, or lost the date axis.
+import { describe, expect, it } from 'vitest';
+import { aggregate } from './aggregate';
+import { buildDataset, parseDate, setColumnType } from './infer';
+import { decodeText, parseCsvText } from './parse';
+
+const open = (text: string) => {
+  const raw = parseCsvText('t.csv', text);
+  return { raw, ds: buildDataset(raw) };
+};
+const sum = (text: string, col: string) => {
+  const { ds } = open(text);
+  const c = ds.columns.find((x) => x.name === col)!;
+  return aggregate(ds.rows.map((r) => r[c.index]), 'sum');
+};
+const enc = (s: string) => [...new TextEncoder().encode(s)];
+
+describe('report layouts', () => {
+  it('leaves out a "Total" row, because counting it would double every KPI', () => {
+    const text = 'Date,Region,Revenue\n2024-01-05,North,100\n2024-01-06,South,200\n2024-01-07,North,300\nTotal,,600';
+    expect(sum(text, 'Revenue')).toBe(600);
+    const { raw, ds } = open(text);
+    // The totals label in the date column must not stop it being a date (that hid the trend chart).
+    expect(ds.columns[0].type).toBe('date');
+    expect(raw.notes?.join(' ')).toMatch(/Left out 1 “Total” row/);
+  });
+  it('leaves out Subtotal / Grand total lines too', () => {
+    expect(sum('Region,Revenue\nNorth,100\nSubtotal,100\nSouth,200\nGrand Total,300', 'Revenue')).toBe(300);
+  });
+  it('finds the header under a title block, instead of using the title as column names', () => {
+    const { raw, ds } = open('Monthly Sales Report\nGenerated 2024-02-01\n\nDate,Region,Revenue\n2024-01-05,North,100\n2024-01-06,South,200');
+    expect(ds.columns.map((c) => c.name)).toEqual(['Date', 'Region', 'Revenue']);
+    expect(raw.notes?.join(' ')).toMatch(/Skipped 2 title lines/);
+  });
+  it('keeps a header that has an unnamed column (it is not a title line)', () => {
+    const { ds } = open('Date,,Revenue\n2024-01-05,x,100\n2024-01-06,y,200');
+    expect(ds.columns.map((c) => c.name)).toEqual(['Date', 'Column 2', 'Revenue']);
+    expect(ds.rows.length).toBe(2);
+  });
+  it('honours the "sep=;" line Excel writes, instead of making it the header', () => {
+    expect(sum('sep=;\nDate;Revenue\n2024-01-05;100\n2024-01-06;200', 'Revenue')).toBe(300);
+  });
+});
+
+describe('dates exported by real tools', () => {
+  const jan5 = (h = 0, m = 0, s = 0) => Date.UTC(2024, 0, 5, h, m, s);
+  it('reads Shopify / ISO times with a UTC offset, keeping the store’s own clock time', () => {
+    // Converting to UTC would move evening orders to the next day in the daily chart.
+    expect(parseDate('2024-01-05 22:23:45 -0500')).toBe(jan5(22, 23, 45));
+    expect(parseDate('2024-01-05T10:23:45+08:00')).toBe(jan5(10, 23, 45));
+    expect(parseDate('2024-01-05T10:23:45.123Z')).toBe(jan5(10, 23, 45));
+  });
+  it('reads 12-hour times, where 12 AM is midnight and 12 PM is noon', () => {
+    expect(parseDate('1/5/2024 2:30 PM')).toBe(jan5(14, 30));
+    expect(parseDate('1/5/2024 12:00 AM')).toBe(jan5(0));
+    expect(parseDate('1/5/2024 12:15 pm')).toBe(jan5(12, 15));
+    expect(parseDate('1/5/2024 13:00 PM')).toBeNull();
+  });
+  it('reads month-only values from monthly reports as the 1st of that month', () => {
+    const jan1 = Date.UTC(2024, 0, 1);
+    for (const v of ['2024-01', 'Jan-24', 'Jan-2024', 'January 2024', "Jan '24"]) expect(parseDate(v), v).toBe(jan1);
+  });
+  it('reads "05-Jan-2024" and "Fri, Jan 5, 2024"', () => {
+    expect(parseDate('05-Jan-2024')).toBe(jan5());
+    expect(parseDate('Fri, Jan 5, 2024')).toBe(jan5());
+  });
+  it('reads dotted dates as day-first: 05.03.2024 is 5 March, not May 3', () => {
+    expect(parseDate('05.03.2024')).toBe(Date.UTC(2024, 2, 5));
+  });
+  it('when day/month is ambiguous, picks the reading that keeps the dates together, says so, and lets the user flip it', () => {
+    // A daily log from 1 Jan to 12 Mar, written day-first. Read month-first it would scatter over
+    // the whole year on days 1 to 12 only, and every chart would be wrong.
+    const days = Array.from({ length: 36 }, (_, i) => `${String((i % 12) + 1).padStart(2, '0')}/0${Math.floor(i / 12) + 1}/2024,1`);
+    const { ds } = open('Date,v\n' + days.join('\n'));
+    expect(ds.columns[0].orderUnsure).toBe(true);
+    expect(ds.columns[0].dateOrder).toBe('dmy');
+    expect(ds.rows[0][0]).toBe(Date.UTC(2024, 0, 1));
+    expect(ds.rows[35][0]).toBe(Date.UTC(2024, 2, 12));
+    const flipped = setColumnType(ds, 0, 'date', 'mdy');
+    expect(flipped.rows[35][0]).toBe(Date.UTC(2024, 11, 3));
+    // The same shape written month-first stays month-first.
+    const us = Array.from({ length: 36 }, (_, i) => `0${Math.floor(i / 12) + 1}/${String((i % 12) + 1).padStart(2, '0')}/2024,1`);
+    expect(open('Date,v\n' + us.join('\n')).ds.columns[0].dateOrder).toBe('mdy');
+    // A single date proves nothing either way: keep the US reading.
+    expect(open('Date,v\n05/03/2024,1').ds.columns[0].dateOrder).toBe('mdy');
+    // One value like 31/01 settles it, so there is nothing to ask.
+    expect(open('Date,v\n05/03/2024,1\n31/01/2024,2').ds.columns[0].orderUnsure).toBe(false);
+  });
+});
+
+describe('European numbers', () => {
+  it('reads "1.234,50" as one thousand two hundred, not as text', () => {
+    expect(sum('Datum;Umsatz\n05.01.2024;1.234,50\n06.01.2024;999,00', 'Umsatz')).toBe(2233.5);
+  });
+  it('reads "1.234" as 1234 in a semicolon file, where it would otherwise silently become 1.234', () => {
+    expect(sum('Datum;Umsatz\n05.01.2024;1.234\n06.01.2024;2.500\n07.01.2024;999', 'Umsatz')).toBe(4733);
+  });
+  it('still reads "1.5" as one and a half in a semicolon file that writes decimals with dots', () => {
+    expect(sum('Date;Price\n2024-01-05;1.5\n2024-01-06;2.25', 'Price')).toBe(3.75);
+  });
+  it('reads a typographic minus (−50) as negative', () => {
+    expect(sum('v\n−50\n100', 'v')).toBe(50);
+  });
+});
+
+describe('text encodings Excel saves CSV in', () => {
+  it('reads Windows Western CSV so "Café" is not garbled', () => {
+    const bytes = new Uint8Array([...enc('Name\nCaf'), 0xe9, ...enc(' Bleu\n')]);
+    const notes: string[] = [];
+    expect(decodeText(bytes, notes)).toBe('Name\nCafé Bleu\n');
+    expect(notes[0]).toMatch(/Windows Western/);
+  });
+  it('reads Traditional Chinese (Big5) CSV from Excel on Taiwanese Windows', () => {
+    const bytes = new Uint8Array([0xa4, 0xe9, 0xb4, 0xc1, 0x2c, 0xaa, 0xf7, 0xc3, 0x42, 0x0a]);
+    expect(decodeText(bytes)).toBe('日期,金額\n');
+  });
+  it('reads Excel’s "Unicode Text" (UTF-16)', () => {
+    const body = 'a\tb\n1\t2\n';
+    const bytes = new Uint8Array([0xff, 0xfe, ...[...body].flatMap((c) => [c.charCodeAt(0), 0])]);
+    expect(decodeText(bytes)).toBe(body);
+  });
+  it('leaves UTF-8 alone and adds no note', () => {
+    const notes: string[] = [];
+    expect(decodeText(new TextEncoder().encode('日期,Café\n'), notes)).toBe('日期,Café\n');
+    expect(notes).toEqual([]);
+  });
+});

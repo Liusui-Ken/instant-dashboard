@@ -28,6 +28,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCols, setShowCols] = useState(false);
+  const [notesHidden, setNotesHidden] = useState(false);
   /** The link the data came from, if any: shown as a Reload button and kept in the address bar. */
   const [source, setSource] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -60,6 +61,7 @@ export default function App() {
     setTables(ts);
     setSheet(0);
     setDs(buildDataset(ts[0]));
+    setNotesHidden(false);
     setError(null);
     window.scrollTo(0, 0);
   }, []);
@@ -113,7 +115,17 @@ export default function App() {
     if (s) onSample(s);
   });
 
-  const onType = (index: number, type: ColType) => setDs((d) => (d ? setColumnType(d, index, type) : d));
+  const onType = (index: number, type: ColType, order?: 'mdy' | 'dmy') => setDs((d) => (d ? setColumnType(d, index, type, order) : d));
+
+  // Tell people what was decided for them while reading, so a surprising number can be traced.
+  const notes = ds
+    ? [
+        ...(tables[sheet]?.notes ?? []),
+        ...ds.columns
+          .filter((c) => c.type === 'date' && c.orderUnsure)
+          .map((c) => `“${c.name}” dates like 05/03 could be May 3 or 5 March; they are read as ${c.dateOrder === 'dmy' ? 'day/month' : 'month/day (US)'}. Change it under Columns if that’s wrong.`),
+      ]
+    : [];
 
   const nextTheme: Record<Theme, Theme> = { system: dark ? 'light' : 'dark', light: 'dark', dark: 'light' };
 
@@ -141,6 +153,7 @@ export default function App() {
                   const i = Number(e.target.value);
                   setSheet(i);
                   setDs(buildDataset(tables[i]));
+                  setNotesHidden(false);
                 }}
               >
                 {tables.map((t, i) => (
@@ -198,6 +211,19 @@ export default function App() {
         <div className="banner error" role="alert">
           {error}
           <button className="link" onClick={() => setError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {notes.length > 0 && !notesHidden && (
+        <div className="banner info" role="status">
+          <ul>
+            {notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+          <button className="link" onClick={() => setNotesHidden(true)}>
             Dismiss
           </button>
         </div>

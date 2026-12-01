@@ -12,7 +12,7 @@ const TYPES: { id: ColType; label: string }[] = [
 
 interface Props {
   ds: Dataset;
-  onType: (index: number, type: ColType) => void;
+  onType: (index: number, type: ColType, order?: 'mdy' | 'dmy') => void;
   onClose: () => void;
 }
 
@@ -71,6 +71,12 @@ export function ColumnsPanel({ ds, onType, onClose }: Props) {
                     {bad > 0 && <span className="warn"> · {bad.toLocaleString('en-US')} cells could not be read as {c.type}</span>}
                   </span>
                 </div>
+                {c.type === 'date' && c.orderUnsure && (
+                  <select value={c.dateOrder} onChange={(e) => onType(c.index, 'date', e.target.value as 'mdy' | 'dmy')} aria-label={`Date order of ${c.name}`}>
+                    <option value="mdy">Month/day</option>
+                    <option value="dmy">Day/month</option>
+                  </select>
+                )}
                 <select value={c.type} onChange={(e) => onType(c.index, e.target.value as ColType)} aria-label={`Type of ${c.name}`}>
                   {TYPES.map((t) => (
                     <option key={t.id} value={t.id}>

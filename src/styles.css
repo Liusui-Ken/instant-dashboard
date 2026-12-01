@@ -554,6 +554,17 @@ h3 {
   justify-content: space-between;
   align-items: center;
 }
+.banner.info {
+  background: color-mix(in srgb, var(--s1) 10%, transparent);
+  color: var(--text);
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 14px;
+}
+.banner.info ul {
+  margin: 0;
+  padding-left: 18px;
+}
 .banner.error {
   background: color-mix(in srgb, var(--bad) 12%, transparent);
   color: var(--text);

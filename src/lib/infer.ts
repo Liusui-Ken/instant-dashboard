@@ -2,18 +2,22 @@ import type { ColType, Column, Dataset, RawTable, Value } from './types';
 
 const NUM_RE = /^[-+]?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?$/i;
 
-/** Parses "1,234.50", "$99", "12%", "(300)" (accounting negative). Rejects "1,5" and zero-padded codes like "00123". */
-export function parseNumber(v: unknown): number | null {
+/**
+ * Parses "1,234.50", "$99", "12%", "(300)" (accounting negative). Rejects "1,5" and zero-padded
+ * codes like "00123". With `decimalComma` (European files) it reads "1.234,50" and "12,5" instead.
+ */
+export function parseNumber(v: unknown, decimalComma = false): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (v == null || typeof v === 'boolean' || v instanceof Date) return null;
-  let s = String(v).trim();
+  let s = String(v).trim().replace(/−/g, '-');
   if (!s) return null;
   let neg = false;
   if (/^\(.*\)$/.test(s)) {
     neg = true;
     s = s.slice(1, -1);
   }
-  s = s.replace(/[$€£¥₩₹%\s]/g, '').replace(/,(?=\d{3}(\D|$))/g, '');
+  s = s.replace(/[$€£¥₩₹%\s]/g, '');
+  s = decimalComma ? s.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.') : s.replace(/,(?=\d{3}(\D|$))/g, '');
   if (!NUM_RE.test(s)) return null;
   // Zip codes, product codes: keep as text so the leading zero survives.
   if (/^[-+]?0\d/.test(s)) return null;
@@ -21,9 +25,28 @@ export function parseNumber(v: unknown): number | null {
   return neg ? -n : n;
 }
 
+/**
+ * Whether a column writes numbers the European way. "12,5" or "1.234,50" proves it, "12.5" or
+ * "1,234.50" disproves it; a column of "1.234" and "999" proves neither, so the file decides
+ * (semicolon-separated files come from European spreadsheets).
+ */
+export function detectDecimalComma(values: unknown[], fileHint = false): boolean {
+  let eu = 0;
+  let us = 0;
+  for (const v of values) {
+    if (typeof v !== 'string') continue;
+    const s = v.replace(/[^\d.,-]/g, '');
+    if (/\d,\d{1,2}$|\d,\d{4,}$|\.\d{3},\d/.test(s)) eu++;
+    else if (/\d\.\d{1,2}$|\d\.\d{4,}$|,\d{3}\.\d/.test(s)) us++;
+  }
+  if (eu > 0 && us === 0) return true;
+  return us > 0 ? false : fileHint;
+}
+
 export type DateOrder = 'mdy' | 'dmy';
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const month = (name: string) => MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
 
 function utc(y: number, m: number, d: number, h = 0, mi = 0, s = 0): number | null {
   if (m < 1 || m > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
@@ -38,40 +61,90 @@ export function dateToUtc(d: Date): number {
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds());
 }
 
+/** "Fri, " in front of a date carries nothing the date doesn't. */
+const WEEKDAY = /^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i;
+/**
+ * A trailing time: "14:30", "2:30 PM", "10:23:45.123Z", "10:23:45 -0500" (Shopify), "+08:00".
+ * The clock time is kept as written: a store's report is about its own days, so an order at
+ * 23:00 in New York stays on that day rather than moving to the next one in UTC.
+ */
+const TIME = /^(.*?)[\sT,]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(?:([ap])\.?m\.?)?\s*(?:Z|UTC|GMT|[+-]\d{2}:?\d{2})?$/i;
+
 export function parseDate(v: unknown, order: DateOrder = 'mdy'): number | null {
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : dateToUtc(v);
   if (typeof v !== 'string') return null;
-  const s = v.trim();
-  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?Z?)?$/);
-  if (m) return utc(+m[1], +m[2], +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
-  m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
-  if (m) {
-    const [a, b] = [+m[1], +m[2]];
-    const [mo, d] = order === 'mdy' ? [a, b] : [b, a];
-    return utc(+m[3], mo, d, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
+  let s = v.trim().replace(WEEKDAY, '');
+  let [h, mi, sec] = [0, 0, 0];
+  const t = s.match(TIME);
+  if (t) {
+    s = t[1].trim();
+    [h, mi, sec] = [+t[2], +t[3], +(t[4] ?? 0)];
+    if (t[5]) {
+      if (h < 1 || h > 12) return null;
+      h = (h % 12) + (t[5].toLowerCase() === 'p' ? 12 : 0);
+    }
   }
-  // "Jan 5, 2024", "5 January 2024", "January 2024"
-  m = s.match(/^([a-z]{3,9})\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})$/i);
+  const at = (y: number, mo: number, d: number) => utc(y, mo, d, h, mi, sec);
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return at(+m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{4})$/);
   if (m) {
-    const mo = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1;
-    return mo ? utc(+m[3], mo, +(m[2] ?? 1)) : null;
+    const [a, b] = [+m[1], +m[3]];
+    // Dots are only ever day-first: 05.03.2024 is 5 March wherever people write it that way.
+    const [mo, d] = order === 'mdy' && m[2] !== '.' ? [a, b] : [b, a];
+    return at(+m[4], mo, d);
   }
-  m = s.match(/^(\d{1,2})\s+([a-z]{3,9})\.?,?\s+(\d{4})$/i);
-  if (m) {
-    const mo = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1;
-    return mo ? utc(+m[3], mo, +m[1]) : null;
-  }
+  if (t) return null; // the formats below have no day, so a time after them means it isn't a date
+  // "2024-01": a monthly report
+  m = s.match(/^(\d{4})[-/](\d{1,2})$/);
+  if (m) return utc(+m[1], +m[2], 1);
+  // "Jan 5, 2024", "January 2024", "Jan-2024"
+  m = s.match(/^([a-z]{3,9})\.?[\s-]+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(\d{4})$/i);
+  if (m) return month(m[1]) ? utc(+m[3], month(m[1]), +(m[2] ?? 1)) : null;
+  // "5 January 2024", "05-Jan-2024"
+  m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,9})\.?,?[\s-]+(\d{4})$/i);
+  if (m) return month(m[2]) ? utc(+m[3], month(m[2]), +m[1]) : null;
+  // "Jan-24", "Jan '24": Excel's month-year format
+  m = s.match(/^([a-z]{3,9})(?:-|\s?')(\d{2})$/i);
+  if (m) return month(m[1]) ? utc(2000 + +m[2], month(m[1]), 1) : null;
   return null;
 }
 
-/** "05/03/2024" is ambiguous; if any value in the column has a first part over 12 the column is day-first. */
-export function detectDateOrder(values: unknown[]): DateOrder {
+/** Time between the earliest and latest date when read one way round. */
+function spread(values: unknown[], order: DateOrder): number {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of values) {
+    const t = parseDate(v, order);
+    if (t === null) continue;
+    if (t < lo) lo = t;
+    if (t > hi) hi = t;
+  }
+  return hi - lo;
+}
+
+/**
+ * "05/03/2024" is ambiguous. One value with a first part over 12 makes the column day-first;
+ * one with a second part over 12 makes it month-first. When no value decides (`sure` is false),
+ * the reading that keeps the dates closer together wins: a day-first sales log from 1 Jan to
+ * 12 Mar read month-first would scatter over the whole year, only ever on days 1 to 12.
+ */
+export function dateOrderOf(values: unknown[]): { order: DateOrder; sure: boolean } {
+  let slashed = false;
   for (const v of values) {
     if (typeof v !== 'string') continue;
-    const m = v.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-]\d{4}/);
-    if (m && +m[1] > 12) return 'dmy';
+    const m = v.trim().replace(WEEKDAY, '').match(/^(\d{1,2})[/-](\d{1,2})[/-]\d{4}/);
+    if (!m) continue;
+    slashed = true;
+    if (+m[1] > 12) return { order: 'dmy', sure: true };
+    if (+m[2] > 12) return { order: 'mdy', sure: true };
   }
-  return 'mdy';
+  if (!slashed) return { order: 'mdy', sure: true };
+  return { order: spread(values, 'dmy') < spread(values, 'mdy') ? 'dmy' : 'mdy', sure: false };
+}
+
+export function detectDateOrder(values: unknown[]): DateOrder {
+  return dateOrderOf(values).order;
 }
 
 function isEmpty(v: unknown): boolean {
@@ -80,14 +153,15 @@ function isEmpty(v: unknown): boolean {
 
 const THRESHOLD = 0.95;
 
-export function inferType(values: unknown[]): ColType {
+export function inferType(values: unknown[], decimalCommaHint = false): ColType {
   const filled = values.filter((v) => !isEmpty(v));
   if (filled.length === 0) return 'text';
   const sample = filled.length > 2000 ? filled.slice(0, 2000) : filled;
   const order = detectDateOrder(sample);
   const dates = sample.filter((v) => parseDate(v, order) !== null).length;
   if (dates / sample.length >= THRESHOLD) return 'date';
-  const nums = sample.filter((v) => parseNumber(v) !== null).length;
+  const dc = detectDecimalComma(sample, decimalCommaHint);
+  const nums = sample.filter((v) => parseNumber(v, dc) !== null).length;
   if (nums / sample.length >= THRESHOLD) return 'number';
   const distinct = new Set(filled.map((v) => String(v).trim())).size;
   const avgLen = sample.reduce<number>((n, v) => n + String(v).length, 0) / sample.length;
@@ -96,11 +170,14 @@ export function inferType(values: unknown[]): ColType {
   return 'text';
 }
 
-export function convertColumn(values: unknown[], type: ColType): Value[] {
-  if (type === 'number') return values.map(parseNumber);
+export function convertColumn(values: unknown[], type: ColType, decimalCommaHint = false, order?: DateOrder): Value[] {
+  if (type === 'number') {
+    const dc = detectDecimalComma(values, decimalCommaHint);
+    return values.map((v) => parseNumber(v, dc));
+  }
   if (type === 'date') {
-    const order = detectDateOrder(values);
-    return values.map((v) => parseDate(v, order));
+    const o = order ?? detectDateOrder(values);
+    return values.map((v) => parseDate(v, o));
   }
   return values.map((v) => {
     if (isEmpty(v)) return null;
@@ -126,23 +203,34 @@ function columnValues(raw: RawTable, i: number): unknown[] {
   return raw.rows.map((r) => r[i]);
 }
 
+function describe(raw: RawTable, index: number, type: ColType, detected: ColType, order?: DateOrder): { col: Column; values: Value[] } {
+  const values = columnValues(raw, index);
+  const col: Column = { index, name: raw.headers[index], type, detected };
+  if (type === 'date') {
+    const found = dateOrderOf(values);
+    col.dateOrder = order ?? found.order;
+    col.orderUnsure = !found.sure;
+  }
+  return { col, values: convertColumn(values, type, raw.decimalComma, col.dateOrder) };
+}
+
 export function buildDataset(raw: RawTable, overrides: Record<number, ColType> = {}): Dataset {
   const cols: Column[] = [];
   const converted: Value[][] = [];
-  raw.headers.forEach((name, i) => {
-    const values = columnValues(raw, i);
-    const detected = inferType(values);
-    const type = overrides[i] ?? detected;
-    cols.push({ index: i, name, type, detected });
-    converted.push(convertColumn(values, type));
+  raw.headers.forEach((_, i) => {
+    const detected = inferType(columnValues(raw, i), raw.decimalComma);
+    const { col, values } = describe(raw, i, overrides[i] ?? detected, detected);
+    cols.push(col);
+    converted.push(values);
   });
   const rows: Value[][] = raw.rows.map((_, r) => converted.map((c) => c[r]));
   return { name: raw.name, columns: cols, rows, raw };
 }
 
-export function setColumnType(ds: Dataset, index: number, type: ColType): Dataset {
-  const values = convertColumn(columnValues(ds.raw, index), type);
-  const columns = ds.columns.map((c) => (c.index === index ? { ...c, type } : c));
+/** Re-reads one column from the original cells, as another type or with day and month swapped. */
+export function setColumnType(ds: Dataset, index: number, type: ColType, order?: DateOrder): Dataset {
+  const { col, values } = describe(ds.raw, index, type, ds.columns[index].detected, order);
+  const columns = ds.columns.map((c) => (c.index === index ? col : c));
   const rows = ds.rows.map((row, r) => {
     const next = row.slice();
     next[index] = values[r];
