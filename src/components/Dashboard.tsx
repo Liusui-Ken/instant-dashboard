@@ -14,7 +14,7 @@ import {
   timeSeries,
   type Kpi,
 } from '../lib/aggregate';
-import { barHeight, barOption, barsToSeries, barTable, timeOption, timeTable, type ChartTokens } from '../lib/charts';
+import { barHeight, barOption, barsToSeries, barTable, partialNote, timeOption, timeTable, type ChartTokens } from '../lib/charts';
 import { AGG_LABEL } from '../lib/format';
 import type { Dataset, Filters } from '../lib/types';
 import { Builder } from './Builder';
@@ -99,6 +99,7 @@ export function Dashboard({ ds, tokens }: Props) {
       grain,
       option: timeOption({ ts, grain, kind: 'line', keys: [], stacked: false, measureLabel: pLabel, t: tokens }),
       table: timeTable(ts, grain, pLabel),
+      note: partialNote(ts, grain, 'line'),
     };
   }, [rows, dateCol, primary, pAgg, pLabel, tokens]);
 
@@ -138,7 +139,7 @@ export function Dashboard({ ds, tokens }: Props) {
           <ChartCard
             wide
             title={`${pLabel} over time`}
-            subtitle={trend ? `${AGG_LABEL[pAgg]} per ${trend.grain} · ${dateCol.name}` : undefined}
+            subtitle={trend ? `${AGG_LABEL[pAgg]} per ${trend.grain} · ${dateCol.name}${trend.note ? ` · ${trend.note}` : ''}` : undefined}
             option={trend?.option ?? {}}
             table={trend?.table ?? { headers: [], rows: [] }}
             height={300}

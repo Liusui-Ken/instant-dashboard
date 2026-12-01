@@ -151,7 +151,7 @@ export function timeOption({ ts, grain, kind, keys, stacked, measureLabel, t }: 
           const total = ts.series.reduce((n, s) => n + (s.values[i] ?? 0), 0);
           rows.unshift({ color: 'transparent', name: 'Total', value: formatFull(total) });
         }
-        return tipHtml(formatDate(ts.buckets[i], grain), rows);
+        return tipHtml(formatDate(ts.buckets[i], grain) + (ts.partial[i] ? ' (partial)' : ''), rows);
       },
     },
     xAxis: {
@@ -163,29 +163,37 @@ export function timeOption({ ts, grain, kind, keys, stacked, measureLabel, t }: 
       axisLabel: { color: t.text2, hideOverlap: true },
     },
     yAxis: valueAxis(t, axisMax(ts.series, stacked)),
-    series: ts.series.map((s) => {
+    series: ts.series.flatMap<object>((s) => {
       const c = color(s);
       if (kind === 'line') {
         const last = [...s.values].reverse().find((v) => v !== null) ?? null;
-        return {
+        const p = ts.partial;
+        const anyPartial = p.length > 1 && p.some(Boolean);
+        const lastPartial = anyPartial && p[p.length - 1];
+        const line = (data: (number | null)[], dashed: boolean, withEndLabel: boolean) => ({
           type: 'line' as const,
-          name: name(s),
-          data: s.values,
+          name: name(s), // same name as the solid line, so the legend toggles both together
+          data,
           showSymbol: false,
           symbol: 'circle',
           symbolSize: 8,
-          lineStyle: { width: 2, color: c, cap: 'round', join: 'round' },
+          lineStyle: { width: 2, color: c, cap: 'round', join: 'round', type: dashed ? ('dashed' as const) : ('solid' as const) },
           itemStyle: { color: c, borderColor: t.surface, borderWidth: 2 },
-          areaStyle: multi ? undefined : { color: c, opacity: 0.1 },
+          areaStyle: multi ? undefined : { color: c, opacity: dashed ? 0.05 : 0.1 },
           emphasis: { disabled: true },
           // One series: label its latest value at the line end. Several: the legend + tooltip carry it.
-          endLabel: multi ? undefined : { show: true, color: t.text, fontWeight: 600, formatter: () => formatNumber(last) },
-        };
+          endLabel: multi || !withEndLabel ? undefined : { show: true, color: t.text, fontWeight: 600, formatter: () => formatNumber(last) },
+        });
+        if (!anyPartial) return [line(s.values, false, true)];
+        // Solid line over full periods; dashed segments into the partial first/last period.
+        const solid = s.values.map((v, i) => (p[i] ? null : v));
+        const dashed = s.values.map((v, i) => (p[i] || p[i - 1] || p[i + 1] ? v : null));
+        return [line(solid, false, !lastPartial), line(dashed, true, lastPartial)];
       }
-      return {
+      return [{
         type: 'bar' as const,
         name: name(s),
-        data: s.values,
+        data: s.values.map((v, i) => (ts.partial[i] ? { value: v, itemStyle: { opacity: 0.4 } } : v)),
         stack: stacked ? 'total' : undefined,
         barMaxWidth: 24,
         itemStyle: {
@@ -195,7 +203,7 @@ export function timeOption({ ts, grain, kind, keys, stacked, measureLabel, t }: 
           borderWidth: stacked ? 1 : 0,
         },
         emphasis: { itemStyle: { opacity: 0.85 } },
-      };
+      }];
     }),
   };
 }
@@ -277,8 +285,23 @@ export interface TableData {
 export function timeTable(ts: TimeSeries, grain: Grain, measureLabel: string): TableData {
   return {
     headers: ['Period', ...ts.series.map((s) => (s.key === 'value' ? measureLabel : s.key))],
-    rows: ts.buckets.map((b, i) => [formatDate(b, grain), ...ts.series.map((s) => formatFull(s.values[i]))]),
+    rows: ts.buckets.map((b, i) => [formatDate(b, grain) + (ts.partial[i] ? ' (partial)' : ''), ...ts.series.map((s) => formatFull(s.values[i]))]),
   };
+}
+
+/** Subtitle note explaining a dashed/faded first or last period, or null when every period is complete. */
+export function partialNote(ts: TimeSeries, grain: Grain, kind: 'line' | 'bar'): string | null {
+  const n = ts.partial.length;
+  if (!ts.extent || n < 2) return null;
+  const first = ts.partial[0];
+  const last = ts.partial[n - 1];
+  if (!first && !last) return null;
+  const style = kind === 'line' ? 'Dashed' : 'Faded';
+  const what = first && last ? `first and last ${grain}` : first ? `first ${grain}` : `last ${grain}`;
+  const range = first && last
+    ? `data covers ${formatDate(ts.extent[0])} – ${formatDate(ts.extent[1])}`
+    : first ? `data starts ${formatDate(ts.extent[0])}` : `data ends ${formatDate(ts.extent[1])}`;
+  return `${style}: ${what} only partly covered (${range})`;
 }
 
 export function barTable(categories: string[], series: Series[], dimLabel: string, measureLabel: string): TableData {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { autoGrain, crossTab, dateExtent, defaultAgg, groupBy, timeSeries, topKeys } from '../lib/aggregate';
-import { barHeight, barOption, barsToSeries, barTable, timeOption, timeTable, type ChartTokens } from '../lib/charts';
+import { barHeight, barOption, barsToSeries, barTable, partialNote, timeOption, timeTable, type ChartTokens } from '../lib/charts';
 import { AGG_LABEL } from '../lib/format';
 import type { Agg, Column, Dataset, Grain, Value } from '../lib/types';
 import { ChartCard } from './ChartCard';
@@ -49,6 +49,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
       return {
         option: timeOption({ ts, grain, kind, keys, stacked: stacked && kind === 'bar', measureLabel, t: tokens }),
         table: timeTable(ts, grain, measureLabel),
+        note: partialNote(ts, grain, kind),
         height: 320,
         grain,
       };
@@ -148,7 +149,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
     <ChartCard
       wide
       title="Build your own chart"
-      subtitle={xCol ? `${measureLabel} by ${xCol.name}${split !== null ? `, split by ${ds.columns[split].name}` : ''}` : undefined}
+      subtitle={xCol ? `${measureLabel} by ${xCol.name}${split !== null ? `, split by ${ds.columns[split].name}` : ''}${view && 'note' in view && view.note ? ` · ${view.note}` : ''}` : undefined}
       controls={controls}
       option={view?.option ?? {}}
       table={view?.table ?? { headers: [], rows: [] }}

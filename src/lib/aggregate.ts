@@ -157,6 +157,10 @@ export interface Series {
 export interface TimeSeries {
   buckets: number[];
   series: Series[];
+  /** True where the data covers only part of the bucket (it starts or ends mid-week/month). */
+  partial: boolean[];
+  /** First and last day that has data (UTC midnight). */
+  extent: [number, number] | null;
 }
 
 /**
@@ -173,9 +177,14 @@ export function timeSeries(
   split?: { col: number; keys: string[] },
 ): TimeSeries {
   const ext = dateExtent(rows, dateCol);
-  if (!ext) return { buckets: [], series: [] };
+  if (!ext) return { buckets: [], series: [], partial: [], extent: null };
   const buckets: number[] = [];
   for (let t = bucketStart(ext[0], grain); t <= ext[1]; t = nextBucket(t, grain)) buckets.push(t);
+  // A file exported mid-month has a last bucket with only a few days in it. Flag it so the
+  // chart doesn't present "the month isn't over yet" as "sales collapsed".
+  const firstDay = bucketStart(ext[0], 'day');
+  const lastDay = bucketStart(ext[1], 'day');
+  const partial = buckets.map((b) => b < firstDay || nextBucket(b, grain) > lastDay + DAY);
   const index = new Map(buckets.map((b, i) => [b, i]));
   const keys = split ? [...split.keys] : ['value'];
   const keySet = new Set(keys);
@@ -204,7 +213,7 @@ export function timeSeries(
       key,
       values: cells.get(key)!.map((vals) => (vals.length ? aggregate(vals, agg) : zeroFill ? 0 : null)),
     }));
-  return { buckets, series };
+  return { buckets, series, partial, extent: [firstDay, lastDay] };
 }
 
 /** Rows for a category x split chart: one series per split key, aligned to the x categories. */

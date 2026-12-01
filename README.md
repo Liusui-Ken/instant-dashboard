@@ -11,7 +11,7 @@
 - **Reads real-world spreadsheets.** CSV, TSV, XLSX, XLS and ODS, including multi-sheet workbooks. It handles `$1,234.50`, `12%`, `(300)` accounting negatives, `31/01/2024` vs `01/31/2024`, month names, blank and duplicate headers, and zip codes with leading zeros.
 - **Detects column types on its own** (date, number, category, text), with a Columns panel to override any of them. Cells it couldn't read are counted and shown.
 - **Builds the dashboard for you.** It picks headline measures (revenue before cost, averages for prices and ratings), a trend over time at a sensible granularity, and breakdowns by the most useful categories.
-- **One filter row drives everything.** Date presets (last 30/90 days, last 12 months, year to date, custom) and searchable multi-select filters for each category. KPI cards compare against the previous period of the same length, and only when the data fully covers that period.
+- **One filter row drives everything.** Date presets (last 30/90 days, last 12 months, year to date, custom) and searchable multi-select filters for each category. KPI cards compare against the previous period of the same length, and only when the data fully covers that period. When a file ends mid-week or mid-month, that period is drawn dashed and labelled partial, so an unfinished month never looks like a sales drop.
 - **Chart builder.** Group by any date or category, choose a measure and aggregation (total, average, min, max, count), split by a second category, and pick day/week/month/quarter/year.
 - **Exports.** Filtered rows to CSV (protected against spreadsheet formula injection) or to Excel with real date cells. Any chart to PNG.
 - **Accessible and responsive.** Every chart has a table view. The color palette is checked for color-blind safety. Light and dark mode, keyboard focus states, and it works on phones.
@@ -30,7 +30,7 @@
 ```bash
 npm install
 npm run dev        # http://localhost:5173
-npm test           # 29 unit tests
+npm test           # 32 unit tests
 npm run build      # static site in dist/ (deploy anywhere, e.g. GitHub Pages)
 ```
 

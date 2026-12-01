@@ -109,6 +109,22 @@ describe('time series', () => {
     const ts = timeSeries([[Date.UTC(2024, 0, 7), 1]], 0, 1, 'sum', 'week'); // Sun Jan 7
     expect(ts.buckets[0]).toBe(Date.UTC(2024, 0, 1));
   });
+  it('flags a month the data only partly covers, so an export taken mid-month does not look like a sales crash', () => {
+    // Data runs Jan 1 – Mar 15: March has only half its days, January and February are whole.
+    const ts = timeSeries(rows, 0, 1, 'sum', 'month');
+    expect(ts.partial).toEqual([false, false, true]);
+  });
+  it('flags a first week that starts mid-week, but not one that starts on Monday', () => {
+    const wed = Date.UTC(2024, 0, 3);
+    const sun = Date.UTC(2024, 0, 14);
+    expect(timeSeries([[wed, 1], [sun, 1]], 0, 1, 'sum', 'week').partial).toEqual([true, false]);
+    const mon = Date.UTC(2024, 0, 1);
+    expect(timeSeries([[mon, 1], [sun, 1]], 0, 1, 'sum', 'week').partial).toEqual([false, false]);
+  });
+  it('treats a month as complete when the last row is late on its last day (times of day do not matter)', () => {
+    const ts = timeSeries([[Date.UTC(2024, 0, 1, 9), 1], [Date.UTC(2024, 0, 31, 18), 1]], 0, 1, 'sum', 'month');
+    expect(ts.partial).toEqual([false]);
+  });
   it('picks a grain that gives a readable number of points', () => {
     const start = Date.UTC(2024, 0, 1);
     expect(autoGrain(start, start + 30 * DAY)).toBe('day');
