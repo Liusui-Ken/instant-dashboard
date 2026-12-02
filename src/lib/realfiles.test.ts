@@ -279,6 +279,8 @@ describe('one column per month ("wide" sheets)', () => {
     const raw = toRawTable('x.xlsx', [['Region', new Date(2024, 0, 1), new Date(2024, 1, 1), new Date(2024, 2, 1)], ['North', 1, 2, 3]]);
     expect(raw.headers).toEqual(['Region', 'Month', 'Value']);
     expect(raw.rows.map((r) => r[1])).toEqual(['2024-01-01', '2024-02-01', '2024-03-01']);
+    // …and names them as months in the note, not as a raw date-time.
+    expect(raw.notes?.join(' ')).toMatch(/Jan 2024 … Mar 2024/);
   });
 
   it('leaves normal sheets alone: two month columns, months out of order, or names under the months', () => {

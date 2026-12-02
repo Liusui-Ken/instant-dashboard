@@ -130,6 +130,8 @@ function unpivotMonths(raw: RawTable, headerCells: unknown[], title: string): Ra
     else if (k > 0 && m.month < months[k - 1].m.month) y++;
     return `${y}-${String(m.month + 1).padStart(2, '0')}-01`;
   });
+  // Excel month headings are dates; name them as months, not "Mon Jan 01 2024 00:00:00 GMT…".
+  const heading = (k: number) => (headerCells[months[k].i] instanceof Date ? `${MONTH_NAMES[months[k].m.month].slice(0, 3).replace(/^./, (c) => c.toUpperCase())} ${dates[k].slice(0, 4)}` : raw.headers[months[k].i]);
   const monthIdx = new Set(months.map((x) => x.i));
   const dropped = raw.headers.map((h, i) => (!monthIdx.has(i) && TOTAL_COL.test(h.trim()) ? i : -1)).filter((i) => i >= 0);
   const keep = raw.headers.map((_, i) => i).filter((i) => !monthIdx.has(i) && !dropped.includes(i));
@@ -141,7 +143,7 @@ function unpivotMonths(raw: RawTable, headerCells: unknown[], title: string): Ra
     });
   }
   notes.push(
-    `This sheet has one column per month (${raw.headers[months[0].i]} … ${raw.headers[months[months.length - 1].i]}); it is shown as one row per month so the trend can be drawn.` +
+    `This sheet has one column per month (${heading(0)} … ${heading(months.length - 1)}); it is shown as one row per month so the trend can be drawn.` +
       (dropped.length ? ` The ${dropped.map((i) => `“${raw.headers[i]}”`).join(', ')} column was left out, so nothing is counted twice.` : ''),
   );
   const headers = cleanHeaders([...keep.map((j) => raw.headers[j]), 'Month', 'Value'], keep.length + 2);
