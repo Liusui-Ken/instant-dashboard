@@ -42,15 +42,32 @@ export function toRawTable(name: string, aoa: unknown[][], notes: string[] = [])
   const headers = cleanHeaders(rows[0], width);
   const kept: unknown[][] = [];
   let totals = 0;
+  let repeats = 0;
+  let labels = 0;
+  const same = (r: unknown[]) => cleanHeaders(r, width).every((h, i) => h === headers[i]);
+  // A one-cell line of text in a wide table ("January", "Note: prices exclude tax") is a heading
+  // or a remark, not a record; counting it adds a row and turns the date column into text.
+  const label = (r: unknown[]) => headers.length >= 3 && filled(r) === 1 && r.some((v) => typeof v === 'string' && v.trim() !== '' && !/^[-+(]?[\d$€£¥]/.test(v.trim()));
   for (const r of rows.slice(1)) {
     if (r.some((v) => typeof v === 'string' && TOTAL_RE.test(v.trim()))) {
       totals++;
+      continue;
+    }
+    // The header pasted again (two exports put one under the other).
+    if (filled(r) > 1 && same(r)) {
+      repeats++;
+      continue;
+    }
+    if (label(r)) {
+      labels++;
       continue;
     }
     const out = r.slice(0, width);
     while (out.length < width) out.push(null);
     kept.push(out);
   }
+  if (repeats > 0) notes.push(`Left out ${repeats} repeated header row${repeats > 1 ? 's' : ''} (the column names appearing again inside the data).`);
+  if (labels > 0) notes.push(`Left out ${labels} line${labels > 1 ? 's' : ''} with only a heading or note in one cell (such as “January”).`);
   if (totals > 0) notes.push(`Left out ${totals} “Total” row${totals > 1 ? 's' : ''}, so nothing is counted twice. The dashboard calculates its own totals.`);
   return { name, headers, rows: kept, notes };
 }

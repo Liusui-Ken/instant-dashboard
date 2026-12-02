@@ -21,7 +21,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
 
   const [xSel, setX] = useState<number | null>(initial.x ?? xCols[0]?.index ?? null);
   const [measureSel, setMeasure] = useState<number | null>(initial.measure);
-  const [aggSel, setAgg] = useState<Agg>(initial.measure === null ? 'count' : defaultAgg(ds.columns[initial.measure]));
+  const [aggSel, setAgg] = useState<Agg>(initial.measure === null ? 'count' : defaultAgg(ds.columns[initial.measure], ds));
   const [splitSel, setSplit] = useState<number | null>(initial.split);
   const [kind, setKind] = useState<'line' | 'bar'>('line');
   const [grainSel, setGrainSel] = useState<Grain | 'auto'>('auto');
@@ -30,7 +30,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
   const valid = (i: number | null, cols: Column[]) => i !== null && cols.some((c) => c.index === i);
   const x = valid(xSel, xCols) ? xSel : (xCols[0]?.index ?? null);
   const measure = valid(measureSel, numCols) ? measureSel : null;
-  const agg: Agg = measure === null ? 'count' : aggSel === 'count' ? defaultAgg(ds.columns[measure]) : aggSel;
+  const agg: Agg = measure === null ? 'count' : aggSel === 'count' ? defaultAgg(ds.columns[measure], ds) : aggSel;
   const split = valid(splitSel, catCols) && splitSel !== x ? splitSel : null;
 
   const xCol = x === null ? null : ds.columns[x];
@@ -84,7 +84,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
           onChange={(e) => {
             const m = e.target.value === '' ? null : Number(e.target.value);
             setMeasure(m);
-            setAgg(m === null ? 'count' : defaultAgg(ds.columns[m]));
+            setAgg(m === null ? 'count' : defaultAgg(ds.columns[m], ds));
           }}
         >
           <option value="">Count of rows</option>

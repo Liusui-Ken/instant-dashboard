@@ -78,16 +78,16 @@ export function Dashboard({ ds, tokens }: Props) {
   const kpis: Kpi[] = useMemo(
     () => [
       ...measures.map((m) => {
-        const agg = defaultAgg(m);
+        const agg = defaultAgg(m, ds);
         return kpi(agg === 'avg' ? `Average ${m.name}` : m.name, rows, prevRows, m.index, agg);
       }),
       kpi('Rows', rows, prevRows, null, 'count'),
     ],
-    [measures, rows, prevRows],
+    [measures, rows, prevRows, ds],
   );
 
   const primary = measures[0] ?? null;
-  const pAgg = primary ? defaultAgg(primary) : 'count';
+  const pAgg = primary ? defaultAgg(primary, ds) : 'count';
   const pLabel = primary ? (pAgg === 'avg' ? `Average ${primary.name}` : primary.name) : 'Rows';
 
   const trend = useMemo(() => {

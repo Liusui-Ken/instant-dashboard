@@ -274,22 +274,52 @@ export function crossTab(
 // ---------- picking sensible defaults ----------
 
 /** Per-unit and ratio columns: adding them up across rows is meaningless, so they default to an average. */
-const AVG_HINT = /price|rate|ratio|percent|pct|%|avg|average|mean|score|rating|age\b|margin|temp|\bcp[acm]\b|\bctr\b|\broas\b|\bper\b/i;
+const AVG_HINT = /price|rate|ratio|percent|pct|%|avg|average|mean|score|rating|\bage\b|temp|\bcp[acm]\b|\bctr\b|\broas\b|\bper\b/i;
+/** A line's total ("Total Price", "Price Total") adds up, even though "price" alone is per unit. */
+const SUM_HINT = /total|amount|\bsum\b/i;
 /** Headline measures, most important first. */
 const MEASURE_TIERS = [/revenue|sales|amount|total|income/i, /profit|spend/i, /units|qty|quantity|orders|conversions/i, /cost|value|clicks/i];
 const tier = (c: Column) => {
   const i = MEASURE_TIERS.findIndex((re) => re.test(c.name));
   return i === -1 ? MEASURE_TIERS.length : i;
 };
-const NOT_MEASURE = /(^|\b|_)id$|^id\b|year|zip|postal|code|phone|number$|no\.?$/i;
+const NOT_MEASURE = /(^|\b|_)id$|^id\b|year|zip|postal|code|phone|number$|no\.?$|#$|\bnbr\b|\bnum$|\bsku\b|\bref$/i;
+/** "storeId", "StoreID": an identifier written in camel case. */
+const CAMEL_ID = /[a-z](?:Id|ID)$/;
 
-export function defaultAgg(col: Column): Agg {
+/**
+ * Sum or average by default. `ds` lets a "Margin" column decide by its values: margins written as
+ * ratios (0.35, or "35%") are averaged, margins in money (1,250.00) are added up.
+ */
+export function defaultAgg(col: Column, ds?: Dataset): Agg {
+  if (/margin/i.test(col.name) && !AVG_HINT.test(col.name)) {
+    if (!ds) return 'avg';
+    const ratio = ds.rows.every((r) => r[col.index] === null || Math.abs(r[col.index] as number) <= 1);
+    const percent = ds.raw.rows.some((r) => typeof r[col.index] === 'string' && (r[col.index] as string).includes('%'));
+    return ratio || percent ? 'avg' : 'sum';
+  }
+  // "Average order total" is still an average; "Total Price" is a line total.
+  if (/avg|average|mean|%|percent|pct|\bper\b/i.test(col.name)) return 'avg';
+  if (SUM_HINT.test(col.name)) return 'sum';
   return AVG_HINT.test(col.name) ? 'avg' : 'sum';
 }
 
+/** Whether a column holds more than one value anywhere, not just in the first rows. */
+function varies(ds: Dataset, i: number): boolean {
+  let first: Value | undefined;
+  for (const r of ds.rows) {
+    if (r[i] === null) continue;
+    if (first === undefined) first = r[i];
+    else if (r[i] !== first) return true;
+  }
+  return false;
+}
+
 export function pickMeasures(ds: Dataset, max = 3): Column[] {
-  const nums = ds.columns.filter((c) => c.type === 'number' && !NOT_MEASURE.test(c.name));
-  const varying = nums.filter((c) => new Set(ds.rows.slice(0, 500).map((r) => r[c.index])).size > 1);
+  const nums = ds.columns.filter((c) => c.type === 'number' && !NOT_MEASURE.test(c.name) && !CAMEL_ID.test(c.name));
+  // A constant column is usually a flag or a version number; but a fixed $9.99 subscription
+  // under a "Revenue" or "Amount" heading is still the headline number.
+  const varying = nums.filter((c) => tier(c) < MEASURE_TIERS.length || varies(ds, c.index));
   const ranked = [...varying].sort((a, b) => tier(a) - tier(b) || a.index - b.index);
   return ranked.slice(0, max);
 }

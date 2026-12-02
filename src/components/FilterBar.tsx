@@ -26,8 +26,11 @@ export function presetRange(p: Preset, extent: [number, number]): [number, numbe
       return [end - 30 * DAY, end];
     case '90d':
       return [end - 90 * DAY, end];
-    case '12m':
-      return [end - 365 * DAY, end];
+    case '12m': {
+      // Calendar months, not 365 days: a leap year would otherwise lose its first day.
+      const e = new Date(end);
+      return [Date.UTC(e.getUTCFullYear() - 1, e.getUTCMonth(), e.getUTCDate()), end];
+    }
     case 'ytd':
       return [Date.UTC(y, 0, 1), end];
     default:

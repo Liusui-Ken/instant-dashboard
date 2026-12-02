@@ -1,7 +1,8 @@
 // Files the way customers actually export them. Each case was a real failure before it was
 // fixed: the dashboard either showed a wrong number with no warning, or lost the date axis.
 import { describe, expect, it } from 'vitest';
-import { aggregate } from './aggregate';
+import { aggregate, defaultAgg, pickMeasures } from './aggregate';
+import { presetRange } from '../components/FilterBar';
 import { buildDataset, parseDate, setColumnType } from './infer';
 import { decodeText, parseCsvText, parseFile } from './parse';
 
@@ -201,5 +202,51 @@ describe('reviewer findings, 2026-12-02', () => {
 
   it('does not turn a product code into a number because it starts with letters', () => {
     expect(open('Code,Units\nABC123,1\nXYZ999,2\nABC123,3\n').ds.columns[0].type).not.toBe('number');
+  });
+});
+
+describe('minor reviewer findings, 2026-12-02', () => {
+  it('leaves out month headings, one-cell notes and a header pasted twice, so the date column stays a date', () => {
+    // Why: one "January" line or a second header row turned Date into text (no trend chart) and added rows.
+    const text = 'Date,Region,Revenue\nJanuary\n2024-01-05,North,100\n2024-01-06,South,200\nDate,Region,Revenue\nFebruary\n2024-02-05,North,300\nNote: prices exclude tax\n';
+    const { raw, ds } = open(text);
+    expect(ds.columns[0].type).toBe('date');
+    expect(ds.rows).toHaveLength(3);
+    expect(sum(text, 'Revenue')).toBe(600);
+    expect(raw.notes?.join(' ')).toMatch(/repeated header/);
+    // …but a real row with one number in it is kept: dropping it would lose money.
+    expect(open('Date,Region,Revenue\n2024-01-05,North,100\n,,250\n').ds.rows).toHaveLength(2);
+  });
+
+  it('does not add up store numbers and other ID columns as if they were money', () => {
+    // Why: "Store #" 101+102+… appeared as a headline number next to Revenue.
+    const { ds } = open('Store #,storeId,Store No,# Orders,Revenue\n101,7,3,5,100\n102,8,4,6,200\n101,7,3,2,50\n');
+    expect(pickMeasures(ds).map((c) => c.name)).toEqual(['Revenue', '# Orders']);
+  });
+
+  it('shows a fixed-price Amount column as a headline number, and notices values that change after row 500', () => {
+    // Why: a $9.99 subscription export had no Amount card, so the dashboard showed only row counts.
+    const fixed = open('Date,Plan,Amount\n' + Array.from({ length: 20 }, (_, i) => `2024-01-${String(i + 1).padStart(2, '0')},Basic,9.99`).join('\n')).ds;
+    expect(pickMeasures(fixed).map((c) => c.name)).toEqual(['Amount']);
+    const late = open('Date,Seats\n' + Array.from({ length: 600 }, (_, i) => `2024-01-01,${i < 550 ? 1 : 3}`).join('\n')).ds;
+    expect(pickMeasures(late).map((c) => c.name)).toEqual(['Seats']);
+    // A column that never changes and is not called revenue/amount is still left out (a version or flag).
+    expect(pickMeasures(open('Item,Version,Units\na,2,1\nb,2,4\n').ds).map((c) => c.name)).toEqual(['Units']);
+  });
+
+  it('adds up line totals, postage and mileage, and decides a margin by its values', () => {
+    // Why: "Total Price" and "Postage" were averaged, so the card showed a typical order, not the total.
+    const c = (name: string) => ({ index: 0, name, type: 'number' as const, detected: 'number' as const });
+    for (const n of ['Total Price', 'Postage', 'Mileage', 'Price Total']) expect(defaultAgg(c(n)), n).toBe('sum');
+    for (const n of ['Average order total', 'Age', 'Margin %', 'Unit Price']) expect(defaultAgg(c(n)), n).toBe('avg');
+    expect(defaultAgg(c('Gross Margin'), open('Gross Margin\n1250.00\n980.50\n').ds)).toBe('sum');
+    expect(defaultAgg(c('Gross Margin'), open('Gross Margin\n35%\n41%\n').ds)).toBe('avg');
+  });
+
+  it('"Last 12 months" covers whole calendar months, including 29 February', () => {
+    // Why: 365 days dropped 1 January from a leap year's "last 12 months".
+    const r = presetRange('12m', [Date.UTC(2024, 0, 1), Date.UTC(2024, 11, 31)])!;
+    expect(r[0]).toBe(Date.UTC(2024, 0, 1));
+    expect(r[1]).toBe(Date.UTC(2025, 0, 1));
   });
 });
