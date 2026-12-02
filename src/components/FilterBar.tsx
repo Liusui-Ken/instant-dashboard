@@ -40,6 +40,9 @@ export function presetRange(p: Preset, extent: [number, number]): [number, numbe
 
 interface Props {
   dateCol: Column | null;
+  /** Every date column; with more than one (order date, ship date) the viewer picks which one counts. */
+  dateCols: Column[];
+  onDateCol: (index: number) => void;
   extent: [number, number] | null;
   preset: Preset;
   onPreset: (p: Preset) => void;
@@ -56,13 +59,25 @@ const fromInput = (s: string) => {
   return Date.UTC(y, m - 1, d);
 };
 
-export function FilterBar({ dateCol, extent, preset, onPreset, filters, onFilters, dims, shown, total }: Props) {
+export function FilterBar({ dateCol, dateCols, onDateCol, extent, preset, onPreset, filters, onFilters, dims, shown, total }: Props) {
   const active = filters.range !== null || Object.values(filters.cats).some((v) => v.length);
   const range = filters.range;
   return (
     <div className="filters" role="toolbar" aria-label="Filters">
       {dateCol && extent && (
         <div className="date-filter">
+          {dateCols.length > 1 && (
+            <label className="chip select-chip">
+              <span className="chip-label">Dates by</span>
+              <select value={dateCol.index} onChange={(e) => onDateCol(Number(e.target.value))} aria-label="Date column">
+                {dateCols.map((c) => (
+                  <option key={c.index} value={c.index}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="chip select-chip">
             <span className="chip-label">{dateCol.name}</span>
             <select value={preset} onChange={(e) => onPreset(e.target.value as Preset)} aria-label="Date range">

@@ -35,7 +35,15 @@ export function Dashboard({ ds, tokens }: Props) {
   const [filterSel, setFilters] = useState<Filters>({ range: null, cats: {} });
   const [preset, setPreset] = useState<Preset>('all');
 
-  const dateCol = useMemo(() => pickDateColumn(ds), [ds]);
+  const dateCols = useMemo(() => ds.columns.filter((c) => c.type === 'date'), [ds]);
+  const [dateIdx, setDateIdx] = useState<number | null>(null);
+  const dateCol = useMemo(() => dateCols.find((c) => c.index === dateIdx) ?? pickDateColumn(ds), [ds, dateCols, dateIdx]);
+  const onDateCol = (i: number) => {
+    // A range picked for order dates means something else for ship dates: start again from all time.
+    setDateIdx(i);
+    setPreset('all');
+    setFilters((f) => ({ ...f, range: null }));
+  };
   const measures = useMemo(() => pickMeasures(ds, 3), [ds]);
   const breakdowns = useMemo(() => pickDimensions(ds, 2), [ds]);
   const filterDims = useMemo(
@@ -125,6 +133,8 @@ export function Dashboard({ ds, tokens }: Props) {
     <main className="dash">
       <FilterBar
         dateCol={dateCol}
+        dateCols={dateCols}
+        onDateCol={onDateCol}
         extent={extent}
         preset={dateCol ? preset : 'all'}
         onPreset={onPreset}

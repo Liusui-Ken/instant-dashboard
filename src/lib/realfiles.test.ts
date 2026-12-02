@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { aggregate, defaultAgg, pickMeasures } from './aggregate';
 import { presetRange } from '../components/FilterBar';
 import { buildDataset, parseDate, setColumnType } from './infer';
-import { decodeText, parseCsvText, parseFile } from './parse';
+import { decodeText, parseCsvText, parseFile, toRawTable } from './parse';
 
 const open = (text: string) => {
   const raw = parseCsvText('t.csv', text);
@@ -248,5 +248,44 @@ describe('minor reviewer findings, 2026-12-02', () => {
     const r = presetRange('12m', [Date.UTC(2024, 0, 1), Date.UTC(2024, 11, 31)])!;
     expect(r[0]).toBe(Date.UTC(2024, 0, 1));
     expect(r[1]).toBe(Date.UTC(2025, 0, 1));
+  });
+});
+
+describe('one column per month ("wide" sheets)', () => {
+  it('turns Region, Jan, Feb, Mar… into one row per month, so there is a trend, and leaves the Total column out', () => {
+    // Why: each month showed up as its own unrelated number card and there was no trend chart;
+    // keeping "Total" would have counted every month twice.
+    const text = '2024 Sales by region\nRegion,Jan,Feb,Mar,Total\nNorth,100,110,120,330\nSouth,200,,220,420\n';
+    const { raw, ds } = open(text);
+    expect(raw.headers).toEqual(['Region', 'Month', 'Value']);
+    expect(ds.rows).toHaveLength(5); // South has no February figure: no made-up zero row
+    expect(ds.columns[1].type).toBe('date');
+    expect(ds.rows[0][1]).toBe(Date.UTC(2024, 0, 1));
+    expect(sum(text, 'Value')).toBe(750);
+    expect(raw.notes?.join(' ')).toMatch(/2024 was taken from the title/);
+    expect(raw.notes?.join(' ')).toMatch(/“Total” column was left out/);
+  });
+
+  it('reads years from the headings and rolls a July–June year over into January', () => {
+    const named = open('Item,Jan-24,Feb-24,Mar-24\na,1,2,3\n').ds;
+    expect(named.rows.map((r) => r[1])).toEqual([Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)]);
+    const fiscal = open('FY 2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n').ds;
+    expect(fiscal.rows.map((r) => new Date(r[1] as number).toISOString().slice(0, 7))).toEqual(['2023-07', '2023-08', '2023-09', '2023-10', '2023-11', '2023-12', '2024-01', '2024-02']);
+    const chinese = open('門市,2024年1月,2024年2月,2024年3月\n台北,5,6,7\n').ds;
+    expect(chinese.rows.map((r) => r[1])).toEqual([Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)]);
+  });
+
+  it('reads month headings that Excel stored as dates', () => {
+    const raw = toRawTable('x.xlsx', [['Region', new Date(2024, 0, 1), new Date(2024, 1, 1), new Date(2024, 2, 1)], ['North', 1, 2, 3]]);
+    expect(raw.headers).toEqual(['Region', 'Month', 'Value']);
+    expect(raw.rows.map((r) => r[1])).toEqual(['2024-01-01', '2024-02-01', '2024-03-01']);
+  });
+
+  it('leaves normal sheets alone: two month columns, months out of order, or names under the months', () => {
+    // Why: reshaping a file that isn't month-by-month would scramble it.
+    expect(open('Region,Jan,Feb\nNorth,1,2\n').raw.headers).toEqual(['Region', 'Jan', 'Feb']);
+    expect(open('Region,Jan,Mar,May\nNorth,1,2,3\n').raw.headers).toEqual(['Region', 'Jan', 'Mar', 'May']);
+    expect(open('Shift,Jan,Feb,Mar\nMorning,Ann,Bob,Cy\nEvening,Dee,Ed,Flo\n').raw.headers).toEqual(['Shift', 'Jan', 'Feb', 'Mar']);
+    expect(open('Date,Region,Revenue\n2024-01-05,North,100\n').raw.headers).toEqual(['Date', 'Region', 'Revenue']);
   });
 });
