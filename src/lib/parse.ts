@@ -34,7 +34,8 @@ export function toRawTable(name: string, aoa: unknown[][], notes: string[] = [])
     notes.push(`Skipped ${hdr} title line${hdr > 1 ? 's' : ''} above the column headers.`);
     rows = rows.slice(hdr);
   }
-  const width = Math.max(...rows.map((r) => r.length));
+  // A loop, not Math.max(...rows): spreading 100k+ rows into one call overflows the stack.
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const headers = cleanHeaders(rows[0], width);
   const kept: unknown[][] = [];
   let totals = 0;

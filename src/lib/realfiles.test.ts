@@ -126,3 +126,13 @@ describe('text encodings Excel saves CSV in', () => {
     expect(notes).toEqual([]);
   });
 });
+
+describe('big files', () => {
+  it('opens a 300,000-row export, because the page promises files up to 50 MB', () => {
+    // Before: reading the row widths all at once overflowed the call stack at ~120k rows and the
+    // page showed nothing.
+    let text = 'Date,Region,Revenue\n';
+    for (let i = 0; i < 300_000; i++) text += `2024-01-${String(1 + (i % 28)).padStart(2, '0')},R${i % 4},1\n`;
+    expect(sum(text, 'Revenue')).toBe(300_000);
+  }, 60_000);
+});
