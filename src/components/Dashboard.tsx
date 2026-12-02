@@ -25,6 +25,8 @@ import { FilterBar, presetRange, type Preset } from './FilterBar';
 import { KpiRow } from './KpiRow';
 
 const MAX_FILTER_OPTIONS = 200;
+/** "Average Price", but not "Average Average" or "Average Avg. order". */
+const avgLabel = (name: string) => (/^(avg|average|mean)\b/i.test(name) ? name : `Average ${name}`);
 
 interface Props {
   ds: Dataset;
@@ -87,7 +89,7 @@ export function Dashboard({ ds, tokens }: Props) {
     () => [
       ...measures.map((m) => {
         const agg = defaultAgg(m, ds);
-        return kpi(agg === 'avg' ? `Average ${m.name}` : m.name, rows, prevRows, m.index, agg);
+        return kpi(agg === 'avg' ? avgLabel(m.name) : m.name, rows, prevRows, m.index, agg);
       }),
       kpi('Rows', rows, prevRows, null, 'count'),
     ],
@@ -96,7 +98,7 @@ export function Dashboard({ ds, tokens }: Props) {
 
   const primary = measures[0] ?? null;
   const pAgg = primary ? defaultAgg(primary, ds) : 'count';
-  const pLabel = primary ? (pAgg === 'avg' ? `Average ${primary.name}` : primary.name) : 'Rows';
+  const pLabel = primary ? (pAgg === 'avg' ? avgLabel(primary.name) : primary.name) : 'Rows';
 
   const trend = useMemo(() => {
     if (!dateCol || rows.length === 0) return null;
