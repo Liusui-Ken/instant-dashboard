@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   applyFilters,
   autoGrain,
+  dataGrain,
   categoryKey,
   dateExtent,
   defaultAgg,
@@ -93,7 +94,7 @@ export function Dashboard({ ds, tokens }: Props) {
     if (!dateCol || rows.length === 0) return null;
     const ext = dateExtent(rows, dateCol.index);
     if (!ext) return null;
-    const grain = autoGrain(ext[0], ext[1]);
+    const grain = autoGrain(ext[0], ext[1], dataGrain(rows, dateCol.index));
     const ts = timeSeries(rows, dateCol.index, primary?.index ?? null, pAgg, grain);
     return {
       grain,

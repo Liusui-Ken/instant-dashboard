@@ -1,6 +1,11 @@
 import type { ColType, Column, Dataset, RawTable, Value } from './types';
 
 const NUM_RE = /^[-+]?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?$/i;
+const CODES = 'usd|eur|gbp|jpy|twd|ntd|cny|rmb|hkd|aud|cad|chf|sgd|inr|krw|myr|thb|php|idr|vnd|nzd|zar|brl|mxn|sek|nok|dkk|pln';
+const CURRENCY_PREFIX = new RegExp(`^(?:(?:us|nt|hk|a|au|c|ca|nz|s|r|mx)\\$|(?:${CODES})\\b\\s*)`, 'i');
+const CURRENCY_SUFFIX = new RegExp(`\\s*\\b(?:${CODES})$`, 'i');
+/** Cells that mean "no value" in a number column; they shouldn't turn the column into text. */
+const PLACEHOLDER = /^(n\/?a|#n\/a|na|none|null|nil|tbd|unknown|\?)$/i;
 
 /**
  * Parses "1,234.50", "$99", "12%", "(300)" (accounting negative). Rejects "1,5" and zero-padded
@@ -16,7 +21,13 @@ export function parseNumber(v: unknown, decimalComma = false): number | null {
     neg = true;
     s = s.slice(1, -1);
   }
+  // "NT$1,200", "US$ 99", "USD 1,200", "1.200 EUR": a currency code is not part of the number.
+  s = s.replace(CURRENCY_PREFIX, '').replace(CURRENCY_SUFFIX, '');
   s = s.replace(/[$€£¥₩₹%\s]/g, '');
+  // Excel's Accounting format writes zero as a dash ("$ -").
+  if (/^[-–—]$/.test(s)) return 0;
+  // Indian grouping: 1,23,456.00
+  if (!decimalComma && /^-?\d{1,2}(,\d{2})+,\d{3}(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
   s = decimalComma ? s.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.') : s.replace(/,(?=\d{3}(\D|$))/g, '');
   if (!NUM_RE.test(s)) return null;
   // Zip codes, product codes: keep as text so the leading zero survives.
@@ -73,7 +84,11 @@ const TIME = /^(.*?)[\sT,]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(?:([ap])\
 export function parseDate(v: unknown, order: DateOrder = 'mdy'): number | null {
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : dateToUtc(v);
   if (typeof v !== 'string') return null;
-  let s = v.trim().replace(WEEKDAY, '');
+  // Traditional Chinese Excel: "2024/1/5 下午 03:20:00".
+  let s = v
+    .trim()
+    .replace(WEEKDAY, '')
+    .replace(/\s*(上午|下午)\s*(\d{1,2}:\d{2}(?::\d{2})?)$/, (_, ap: string, t: string) => ` ${t} ${ap === '下午' ? 'PM' : 'AM'}`);
   let [h, mi, sec] = [0, 0, 0];
   const t = s.match(TIME);
   if (t) {
@@ -87,12 +102,12 @@ export function parseDate(v: unknown, order: DateOrder = 'mdy'): number | null {
   const at = (y: number, mo: number, d: number) => utc(y, mo, d, h, mi, sec);
   let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
   if (m) return at(+m[1], +m[2], +m[3]);
-  m = s.match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{4})$/);
+  m = s.match(/^(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})$/);
   if (m) {
     const [a, b] = [+m[1], +m[3]];
     // Dots are only ever day-first: 05.03.2024 is 5 March wherever people write it that way.
     const [mo, d] = order === 'mdy' && m[2] !== '.' ? [a, b] : [b, a];
-    return at(+m[4], mo, d);
+    return at(year(m[4]), mo, d);
   }
   if (t) return null; // the formats below have no day, so a time after them means it isn't a date
   // "2024-01": a monthly report
@@ -102,13 +117,16 @@ export function parseDate(v: unknown, order: DateOrder = 'mdy'): number | null {
   m = s.match(/^([a-z]{3,9})\.?[\s-]+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(\d{4})$/i);
   if (m) return month(m[1]) ? utc(+m[3], month(m[1]), +(m[2] ?? 1)) : null;
   // "5 January 2024", "05-Jan-2024"
-  m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,9})\.?,?[\s-]+(\d{4})$/i);
-  if (m) return month(m[2]) ? utc(+m[3], month(m[2]), +m[1]) : null;
+  m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,9})\.?,?[\s-]+(\d{4}|\d{2})$/i);
+  if (m) return month(m[2]) ? utc(year(m[3]), month(m[2]), +m[1]) : null;
   // "Jan-24", "Jan '24": Excel's month-year format
   m = s.match(/^([a-z]{3,9})(?:-|\s?')(\d{2})$/i);
   if (m) return month(m[1]) ? utc(2000 + +m[2], month(m[1]), 1) : null;
   return null;
 }
+
+/** "24" is 2024 (Excel's own rule: 00–29 → 2000s, 30–99 → 1900s). */
+const year = (y: string) => (y.length === 4 ? +y : +y < 30 ? 2000 + +y : 1900 + +y);
 
 /** Time between the earliest and latest date when read one way round. */
 function spread(values: unknown[], order: DateOrder): number {
@@ -131,15 +149,23 @@ function spread(values: unknown[], order: DateOrder): number {
  */
 export function dateOrderOf(values: unknown[]): { order: DateOrder; sure: boolean } {
   let slashed = false;
+  const firsts = new Set<number>();
+  const seconds = new Set<number>();
   for (const v of values) {
     if (typeof v !== 'string') continue;
-    const m = v.trim().replace(WEEKDAY, '').match(/^(\d{1,2})[/-](\d{1,2})[/-]\d{4}/);
+    const m = v.trim().replace(WEEKDAY, '').match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b/);
     if (!m) continue;
     slashed = true;
+    firsts.add(+m[1]);
+    seconds.add(+m[2]);
     if (+m[1] > 12) return { order: 'dmy', sure: true };
     if (+m[2] > 12) return { order: 'mdy', sure: true };
   }
   if (!slashed) return { order: 'mdy', sure: true };
+  // A monthly report dated on the 1st: "1/1/2024 … 12/1/2024" (US) or "01/01/2024 … 01/12/2024".
+  // The part that never moves from 1 is the day.
+  if (seconds.size === 1 && seconds.has(1) && firsts.size > 1) return { order: 'mdy', sure: false };
+  if (firsts.size === 1 && firsts.has(1) && seconds.size > 1) return { order: 'dmy', sure: false };
   return { order: spread(values, 'dmy') < spread(values, 'mdy') ? 'dmy' : 'mdy', sure: false };
 }
 
@@ -157,6 +183,9 @@ export function inferType(values: unknown[], decimalCommaHint = false): ColType 
   const filled = values.filter((v) => !isEmpty(v));
   if (filled.length === 0) return 'text';
   const sample = filled.length > 2000 ? filled.slice(0, 2000) : filled;
+  // "N/A" in a column of prices is a missing price, not a sign the column is text.
+  const real = sample.filter((v) => !(typeof v === 'string' && PLACEHOLDER.test(v.trim())));
+  if (real.length && real.length < sample.length) return inferType(real, decimalCommaHint);
   const order = detectDateOrder(sample);
   const dates = sample.filter((v) => parseDate(v, order) !== null).length;
   if (dates / sample.length >= THRESHOLD) return 'date';
@@ -206,6 +235,14 @@ function columnValues(raw: RawTable, i: number): unknown[] {
 function describe(raw: RawTable, index: number, type: ColType, detected: ColType, order?: DateOrder): { col: Column; values: Value[] } {
   const values = columnValues(raw, index);
   const col: Column = { index, name: raw.headers[index], type, detected };
+  if (type === 'category' || type === 'text') {
+    // Mostly numbers but not quite enough to be read as a number column: say so, or a Revenue
+    // column quietly turns into a category and the headline number switches to something else.
+    const filled = values.filter((v) => !isEmpty(v) && !(typeof v === 'string' && PLACEHOLDER.test(v.trim())));
+    const dc = detectDecimalComma(filled, raw.decimalComma);
+    const bad = filled.filter((v) => parseNumber(v, dc) === null);
+    if (filled.length >= 5 && bad.length && bad.length <= filled.length * 0.4) col.unreadNumbers = { unread: bad.length, of: filled.length, example: String(bad[0]).trim().slice(0, 30) };
+  }
   if (type === 'date') {
     const found = dateOrderOf(values);
     col.dateOrder = order ?? found.order;

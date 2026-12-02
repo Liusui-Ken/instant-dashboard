@@ -15,8 +15,11 @@ function isBlankRow(r: unknown[]): boolean {
 
 const filled = (r: unknown[]) => r.filter((v) => !(v == null || (typeof v === 'string' && v.trim() === ''))).length;
 
-/** A cell that is exactly "Total" / "Subtotal" / "Grand total" marks a totals line, not a record. */
-const TOTAL_RE = /^(grand\s*|sub-?\s*)?totals?:?$|^(總計|合計|小計|總和)$/i;
+/**
+ * A totals line, not a record: "Total", "Subtotal", "Grand total", and the "East Total" /
+ * "2024-01 Total" lines Excel's Data → Subtotal and pivot tables write under each group.
+ */
+const TOTAL_RE = /^(.*\S\s+)?(grand\s*|sub-?\s*)?totals?:?$|(總計|合計|小計|總和):?$/i;
 
 /**
  * Exported reports often start with a title block ("Sales report", "Generated on …") above the
@@ -112,6 +115,19 @@ export async function parseFile(file: File): Promise<ParsedFile> {
     const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true, sheetStubs: true });
     const tables = wb.SheetNames.map((sheet) => {
       const ws = wb.Sheets[sheet];
+      // A category typed once and merged down over its rows ("East" over 10 rows) belongs to every
+      // one of them; otherwise all but the first read as "(blank)". Only merges down one column:
+      // a title merged across the top must stay a one-cell title line.
+      let unmerged = 0;
+      for (const m of ws['!merges'] ?? []) {
+        if (m.s.c !== m.e.c || m.s.r === m.e.r) continue;
+        const top = ws[XLSX.utils.encode_cell(m.s)];
+        if (!top) continue;
+        for (let r = m.s.r + 1; r <= m.e.r; r++) {
+          ws[XLSX.utils.encode_cell({ r, c: m.s.c })] = { ...top };
+          unmerged++;
+        }
+      }
       const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: null });
       // Formulas saved without their results (common in files written by other programs) read as
       // empty cells; say so, or a whole Revenue column quietly disappears.
@@ -122,6 +138,7 @@ export async function parseFile(file: File): Promise<ParsedFile> {
       const notes = cols.size
         ? [`Column ${[...cols].join(', ')} has formulas saved without their results, so those cells look empty here. Open the file in Excel, save it, and open it again.`]
         : [];
+      if (unmerged) notes.push(`Filled ${unmerged} merged cell${unmerged > 1 ? 's' : ''} with the value they were merged with, so every row keeps its category.`);
       return toRawTable(wb.SheetNames.length > 1 ? `${file.name} · ${sheet}` : file.name, aoa, notes);
     }).filter((t) => t.headers.length > 0 && t.rows.length > 0);
     return { tables };

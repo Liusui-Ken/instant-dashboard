@@ -152,3 +152,54 @@ describe('Excel quirks', () => {
     expect(tables[0].notes?.join(' ')).toMatch(/column D.*formula.*without (their )?results/i);
   });
 });
+
+describe('reviewer findings, 2026-12-02', () => {
+  it('leaves out Excel Subtotal and pivot-table total lines, so revenue is not doubled', () => {
+    // Why: Data → Subtotal writes "East Total" under every group. Counting those doubles the total.
+    const csv = 'Region,Date,Revenue\nEast,2024-01-05,100\nEast,2024-01-06,200\nEast Total,,300\nWest,2024-01-05,50\nWest,2024-01-07,150\nWest Total,,200\nGrand Total,,500\n';
+    expect(sum(csv, 'Revenue')).toBe(500);
+    const { ds } = open('Month,Revenue\n2024-01,100\n2024-01 Total,100\n2024-02,200\n2024-02 Total,200\n');
+    expect(ds.columns[0].type).toBe('date');
+  });
+
+  it('gives every row of a merged category cell its category', async () => {
+    // Why: "East" typed once and merged down 3 rows must count as 3 East rows, not 1 East + 2 blank.
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.aoa_to_sheet([['Region', 'Revenue'], ['East', 100], [null, 200], [null, 300], ['West', 50]]);
+    ws['!merges'] = [{ s: { r: 1, c: 0 }, e: { r: 3, c: 0 } }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sales');
+    const { tables } = await parseFile(new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], 'report.xlsx'));
+    expect(tables[0].rows.map((r) => r[0])).toEqual(['East', 'East', 'East', 'West']);
+  });
+
+  it('reads monthly reports dated on the 1st with month and day the right way round', () => {
+    // Why: read the other way, a year of monthly sales becomes twelve days in January.
+    const us = open('Date,Revenue\n' + Array.from({ length: 12 }, (_, i) => `${i + 1}/1/2024,${100 + i}`).join('\n')).ds;
+    expect(us.columns[0].dateOrder).toBe('mdy');
+    const uk = open('Date,Revenue\n' + Array.from({ length: 12 }, (_, i) => `01/${String(i + 1).padStart(2, '0')}/2024,${100 + i}`).join('\n')).ds;
+    expect(uk.columns[0].dateOrder).toBe('dmy');
+  });
+
+  it('reads two-digit years and Traditional Chinese Excel times as dates', () => {
+    // Why: otherwise the Date column turns into text and there is no trend chart, with no warning.
+    expect(parseDate('1/5/24')).toBe(Date.UTC(2024, 0, 5));
+    expect(parseDate('5-Jan-24')).toBe(Date.UTC(2024, 0, 5));
+    expect(parseDate('2024/1/5 下午 03:20:00')).toBe(Date.UTC(2024, 0, 5, 15, 20));
+    expect(open('Date,Revenue\n1/5/24,100\n1/6/24,200\n1/7/24,300\n').ds.columns[0].type).toBe('date');
+  });
+
+  it('keeps a Revenue column a number column with currency codes, accounting dashes, N/A and Indian grouping', () => {
+    // Why: one unreadable cell style silently turned Revenue into a category and the headline number changed.
+    expect(sum('Item,Revenue\na,"NT$1,200"\nb,US$ 300\nc,"USD 1,000"\nd,"$ -   "\ne,N/A\nf,"₹1,23,456.00"\n', 'Revenue')).toBe(1200 + 300 + 1000 + 0 + 123456);
+  });
+
+  it('says so when a column is mostly numbers but not counted', () => {
+    const { ds } = open('Item,Revenue\na,100\nb,200\nc,300\nd,400\ne,500\nf,abc\n');
+    expect(ds.columns[1].unreadNumbers).toMatchObject({ unread: 1, of: 6, example: 'abc' });
+  });
+
+  it('does not turn a product code into a number because it starts with letters', () => {
+    expect(open('Code,Units\nABC123,1\nXYZ999,2\nABC123,3\n').ds.columns[0].type).not.toBe('number');
+  });
+});

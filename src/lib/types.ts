@@ -13,6 +13,8 @@ export interface Column {
   dateOrder?: 'mdy' | 'dmy';
   /** Date columns only: nothing in the column proves which way round day and month are. */
   orderUnsure?: boolean;
+  /** Text and category columns only: mostly numbers, with a few cells that aren't (e.g. "N/A"). */
+  unreadNumbers?: { unread: number; of: number; example: string };
 }
 
 /** Cells exactly as they came out of the file (string, number, Date, boolean, null). */

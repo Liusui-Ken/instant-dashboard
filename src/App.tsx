@@ -25,6 +25,9 @@ export default function App() {
   const [tables, setTables] = useState<RawTable[]>([]);
   const [sheet, setSheet] = useState(0);
   const [ds, setDs] = useState<Dataset | null>(null);
+  /** Bumped on every file, link, reload or sheet opened: next month's file often has the same name
+   *  (orders_export.csv), and must not inherit this month's date window. */
+  const [loadId, setLoadId] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showCols, setShowCols] = useState(false);
@@ -61,6 +64,7 @@ export default function App() {
     setTables(ts);
     setSheet(0);
     setDs(buildDataset(ts[0]));
+    setLoadId((n) => n + 1);
     setNotesHidden(false);
     setError(null);
     window.scrollTo(0, 0);
@@ -124,6 +128,9 @@ export default function App() {
         ...ds.columns
           .filter((c) => c.type === 'date' && c.orderUnsure)
           .map((c) => `“${c.name}” dates like 05/03 could be May 3 or 5 March; they are read as ${c.dateOrder === 'dmy' ? 'day/month' : 'month/day (US)'}. Change it under Columns if that’s wrong.`),
+        ...ds.columns
+          .filter((c) => c.unreadNumbers)
+          .map((c) => `“${c.name}” looks like numbers, but ${c.unreadNumbers!.unread} of ${c.unreadNumbers!.of} cells aren’t (for example “${c.unreadNumbers!.example}”), so it isn’t added up. Under Columns, set it to Number to count it; those cells will be left empty.`),
       ]
     : [];
 
@@ -153,6 +160,7 @@ export default function App() {
                   const i = Number(e.target.value);
                   setSheet(i);
                   setDs(buildDataset(tables[i]));
+                  setLoadId((n) => n + 1);
                   setNotesHidden(false);
                 }}
               >
@@ -229,7 +237,7 @@ export default function App() {
         </div>
       )}
 
-      {ds ? <Dashboard key={ds.name} ds={ds} tokens={tokens} /> : <Landing onFile={onFile} onLink={onLink} onSample={onSample} busy={busy} error={error} />}
+      {ds ? <Dashboard key={loadId} ds={ds} tokens={tokens} /> : <Landing onFile={onFile} onLink={onLink} onSample={onSample} busy={busy} error={error} />}
 
       {ds && showCols && <ColumnsPanel ds={ds} onType={onType} onClose={() => setShowCols(false)} />}
 

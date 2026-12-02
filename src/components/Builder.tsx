@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { autoGrain, crossTab, dateExtent, defaultAgg, groupBy, timeSeries, topKeys } from '../lib/aggregate';
+import { autoGrain, crossTab, dataGrain, dateExtent, defaultAgg, groupBy, timeSeries, topKeys } from '../lib/aggregate';
 import { barHeight, barOption, barsToSeries, barTable, partialNote, timeOption, timeTable, type ChartTokens } from '../lib/charts';
 import { AGG_LABEL } from '../lib/format';
 import type { Agg, Column, Dataset, Grain, Value } from '../lib/types';
@@ -44,7 +44,7 @@ export function Builder({ ds, rows, tokens, initial }: Props) {
     const sp = split === null ? undefined : { col: split, keys };
     if (isTime) {
       const ext = dateExtent(rows, xCol.index);
-      const grain = grainSel === 'auto' && ext ? autoGrain(ext[0], ext[1]) : (grainSel as Grain);
+      const grain = grainSel === 'auto' && ext ? autoGrain(ext[0], ext[1], dataGrain(rows, xCol.index)) : (grainSel as Grain);
       const ts = timeSeries(rows, xCol.index, measure, agg, grain, sp);
       return {
         option: timeOption({ ts, grain, kind, keys, stacked: stacked && kind === 'bar', measureLabel, t: tokens }),

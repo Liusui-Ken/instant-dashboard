@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { buildDataset, inferType, parseDate, parseNumber, setColumnType } from './infer';
-import { aggregate, applyFilters, autoGrain, defaultAgg, groupBy, kpi, previousRange, timeSeries, topKeys, DAY, OTHER } from './aggregate';
+import { aggregate, applyFilters, autoGrain, dataGrain, defaultAgg, groupBy, kpi, previousRange, timeSeries, topKeys, DAY, OTHER } from './aggregate';
 import { toCsv } from './export';
 import { parseCsvText } from './parse';
+import type { Value } from './types';
 
 const csv = (text: string) => buildDataset(parseCsvText('t.csv', text));
 
@@ -176,5 +177,17 @@ describe('default aggregation', () => {
   });
   it('sums amounts and counts', () => {
     for (const n of ['Revenue', 'Units', 'Spend', 'Monthly Budget', 'Clicks']) expect(defaultAgg(col(n)), n).toBe('sum');
+  });
+});
+
+describe('monthly reports (reviewer finding, 2026-12-02)', () => {
+  it('draws one point per month with no empty weeks, and does not call the last month partial', () => {
+    // Why: drawn per week, a monthly report showed zero sales three weeks in four.
+    const rows = Array.from({ length: 12 }, (_, i) => [Date.UTC(2024, i, 1), 100] as Value[]);
+    const g = autoGrain(rows[0][0] as number, rows[11][0] as number, dataGrain(rows, 0));
+    expect(g).toBe('month');
+    const ts = timeSeries(rows, 0, 1, 'sum', g);
+    expect(ts.series[0].values).toEqual(Array(12).fill(100));
+    expect(ts.partial.some(Boolean)).toBe(false);
   });
 });

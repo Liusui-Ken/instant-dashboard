@@ -127,14 +127,31 @@ export function nextBucket(t: number, grain: Grain): number {
   }
 }
 
-/** Picks a grain that gives a readable number of points (roughly 12-60). */
-export function autoGrain(min: number, max: number): Grain {
+const GRAIN_ORDER: Grain[] = ['day', 'week', 'month', 'quarter', 'year'];
+
+/**
+ * Picks a grain that gives a readable number of points (roughly 12-60), never finer than the
+ * data itself: a monthly report must not be drawn per week with three empty weeks in four.
+ */
+export function autoGrain(min: number, max: number, finest: Grain = 'day'): Grain {
   const days = (max - min) / DAY;
-  if (days <= 60) return 'day';
-  if (days <= 366) return 'week';
-  if (days <= 366 * 5) return 'month';
-  if (days <= 366 * 15) return 'quarter';
-  return 'year';
+  const g: Grain = days <= 60 ? 'day' : days <= 366 ? 'week' : days <= 366 * 5 ? 'month' : days <= 366 * 15 ? 'quarter' : 'year';
+  return GRAIN_ORDER.indexOf(g) < GRAIN_ORDER.indexOf(finest) ? finest : g;
+}
+
+/** How often the data itself is dated: 'month' when every date is the 1st of a month, 'year' when every date is 1 January. */
+export function dataGrain(rows: Value[][], col: number): Grain {
+  let g: Grain = 'year';
+  let any = false;
+  for (const row of rows) {
+    const t = row[col];
+    if (typeof t !== 'number') continue;
+    any = true;
+    const d = new Date(t);
+    if (d.getUTCDate() !== 1 || t % DAY !== 0) return 'day';
+    if (d.getUTCMonth() !== 0) g = 'month';
+  }
+  return any ? g : 'day';
 }
 
 export function dateExtent(rows: Value[][], col: number): [number, number] | null {
@@ -184,7 +201,10 @@ export function timeSeries(
   // chart doesn't present "the month isn't over yet" as "sales collapsed".
   const firstDay = bucketStart(ext[0], 'day');
   const lastDay = bucketStart(ext[1], 'day');
-  const partial = buckets.map((b) => b < firstDay || nextBucket(b, grain) > lastDay + DAY);
+  // In a monthly report, the row dated 1 December stands for all of December.
+  const dg = dataGrain(rows, dateCol);
+  const lastEnd = dg === 'day' ? lastDay + DAY : nextBucket(lastDay, dg);
+  const partial = buckets.map((b) => b < firstDay || nextBucket(b, grain) > lastEnd);
   const index = new Map(buckets.map((b, i) => [b, i]));
   const keys = split ? [...split.keys] : ['value'];
   const keySet = new Set(keys);
