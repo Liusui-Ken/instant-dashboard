@@ -289,14 +289,18 @@ const CAMEL_ID = /[a-z](?:Id|ID)$/;
 
 /**
  * Sum or average by default. `ds` lets a "Margin" column decide by its values: margins written as
- * ratios (0.35, or "35%") are averaged, margins in money (1,250.00) are added up.
+ * ratios or percentages (0.35, 35.5, "35%") are averaged, margins in money ($1,250, 980.50 among
+ * figures over 100) are added up.
  */
 export function defaultAgg(col: Column, ds?: Dataset): Agg {
   if (/margin/i.test(col.name) && !AVG_HINT.test(col.name)) {
     if (!ds) return 'avg';
-    const ratio = ds.rows.every((r) => r[col.index] === null || Math.abs(r[col.index] as number) <= 1);
-    const percent = ds.raw.rows.some((r) => typeof r[col.index] === 'string' && (r[col.index] as string).includes('%'));
-    return ratio || percent ? 'avg' : 'sum';
+    const raw = ds.raw.rows.map((r) => r[col.index]).filter((v): v is string => typeof v === 'string');
+    if (raw.some((v) => v.includes('%'))) return 'avg';
+    if (raw.some((v) => /[$€£¥]|NT|USD|EUR/i.test(v))) return 'sum';
+    // 0.35 or 35.5 reads as a share or percentage points; a figure over 100 can only be money.
+    // When unsure, an average is the safer mistake: a summed percentage is plainly wrong.
+    return ds.rows.every((r) => r[col.index] === null || Math.abs(r[col.index] as number) <= 100) ? 'avg' : 'sum';
   }
   // "Average order total" is still an average; "Total Price" is a line total.
   if (/avg|average|mean|%|percent|pct|\bper\b/i.test(col.name)) return 'avg';
@@ -340,7 +344,10 @@ export function pickDimensions(ds: Dataset, max = 2): Column[] {
 }
 
 export function pickDateColumn(ds: Dataset): Column | null {
-  return ds.columns.find((c) => c.type === 'date') ?? null;
+  const dates = ds.columns.filter((c) => c.type === 'date');
+  // A column set to Date by hand may hold no readable dates (a "Year" of 2023, 2024); the trend
+  // and the date filter go on the first one that does.
+  return dates.find((c) => ds.rows.some((r) => r[c.index] !== null)) ?? dates[0] ?? null;
 }
 
 // ---------- KPI tiles ----------
@@ -358,8 +365,17 @@ export interface Kpi {
  */
 export function previousRange(range: [number, number], extent: [number, number] | null): [number, number] | null {
   if (!extent) return null;
-  const len = range[1] - range[0];
-  const prev: [number, number] = [range[0] - len, range[0]];
+  // A range of whole calendar months ("Last 12 months") is compared with the same number of
+  // months before it. Stepping back by its length in days would take 13 months when the window
+  // holds a 29 February, and the change would show a drop that isn't there.
+  const s = new Date(range[0]);
+  const e = new Date(range[1]);
+  const months = (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + e.getUTCMonth() - s.getUTCMonth();
+  const midnight = range[0] % 86_400_000 === 0 && range[1] % 86_400_000 === 0;
+  const prev: [number, number] =
+    midnight && months >= 2 && s.getUTCDate() === e.getUTCDate() && s.getUTCDate() <= 28
+      ? [Date.UTC(s.getUTCFullYear(), s.getUTCMonth() - months, s.getUTCDate()), range[0]]
+      : [range[0] - (range[1] - range[0]), range[0]];
   return bucketStart(extent[0], 'day') <= prev[0] ? prev : null;
 }
 

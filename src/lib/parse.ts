@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { cleanHeaders, dateToUtc } from './infer';
+import { cleanHeaders, dateToUtc, parseDate, parseNumber } from './infer';
 import type { RawTable } from './types';
 
 export const MAX_BYTES = 50 * 1024 * 1024;
@@ -16,10 +16,25 @@ function isBlankRow(r: unknown[]): boolean {
 const filled = (r: unknown[]) => r.filter((v) => !(v == null || (typeof v === 'string' && v.trim() === ''))).length;
 
 /**
- * A totals line, not a record: "Total", "Subtotal", "Grand total", and the "East Total" /
- * "2024-01 Total" lines Excel's Data → Subtotal and pivot tables write under each group.
+ * A totals line, not a record: "Total", "Subtotal", "Grand total" anywhere in the row, and the
+ * "East Total" / "2024-01 Total" lines Excel's Data → Subtotal and pivot tables write under each
+ * group. Those carry only numbers besides the label; a product called "Colgate Total" or a note
+ * about "the order total" sits next to dates and names, so that row is a record.
  */
-const TOTAL_RE = /^(.*\S\s+)?(grand\s*|sub-?\s*)?totals?:?$|(總計|合計|小計|總和):?$/i;
+const TOTAL_EXACT = /^(grand\s*|sub-?\s*)?totals?:?$|^(總計|合計|小計|總和):?$/i;
+const TOTAL_GROUP = /^.*\S\s+totals?:?$|^.+(總計|合計|小計):?$/i;
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+/** Filled in: a number, or text that isn't blank. */
+const isFilled = (v: unknown) => v != null && String(v).trim() !== '';
+const isNumberish = (v: unknown) => typeof v === 'number' || (isText(v) && parseNumber(v) !== null);
+function isTotalRow(r: unknown[]): boolean {
+  if (r.some((v) => isText(v) && TOTAL_EXACT.test(v.trim()))) return true;
+  const label = r.findIndex((v) => isText(v) && TOTAL_GROUP.test(v.trim()));
+  return label !== -1 && r.every((v, i) => i === label || !isFilled(v) || isNumberish(v));
+}
+
+/** "Note: …", "* prices exclude tax", "Source: …": a remark under or inside the data. */
+const NOTE_RE = /^(notes?|nb|n\.b\.|source|remarks?|comments?)\b|^\*/i;
 
 /**
  * Exported reports often start with a title block ("Sales report", "Generated on …") above the
@@ -33,7 +48,7 @@ export function toRawTable(name: string, aoa: unknown[][], notes: string[] = [])
   // more than half of them.
   const widest = Math.max(...rows.slice(0, 30).map(filled));
   const hdr = rows.slice(0, 15).findIndex((r) => filled(r) > Math.max(1, Math.floor(widest / 2)));
-  const title = rows.slice(0, Math.max(hdr, 0)).flat().map(String).join(' ') + ' ' + name;
+  const titleRows = rows.slice(0, Math.max(hdr, 0));
   if (hdr > 0) {
     notes.push(`Skipped ${hdr} title line${hdr > 1 ? 's' : ''} above the column headers.`);
     rows = rows.slice(hdr);
@@ -41,16 +56,12 @@ export function toRawTable(name: string, aoa: unknown[][], notes: string[] = [])
   // A loop, not Math.max(...rows): spreading 100k+ rows into one call overflows the stack.
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const headers = cleanHeaders(rows[0], width);
-  const kept: unknown[][] = [];
+  const body: unknown[][] = [];
   let totals = 0;
   let repeats = 0;
-  let labels = 0;
   const same = (r: unknown[]) => cleanHeaders(r, width).every((h, i) => h === headers[i]);
-  // A one-cell line of text in a wide table ("January", "Note: prices exclude tax") is a heading
-  // or a remark, not a record; counting it adds a row and turns the date column into text.
-  const label = (r: unknown[]) => headers.length >= 3 && filled(r) === 1 && r.some((v) => typeof v === 'string' && v.trim() !== '' && !/^[-+(]?[\d$€£¥]/.test(v.trim()));
   for (const r of rows.slice(1)) {
-    if (r.some((v) => typeof v === 'string' && TOTAL_RE.test(v.trim()))) {
+    if (isTotalRow(r)) {
       totals++;
       continue;
     }
@@ -59,22 +70,37 @@ export function toRawTable(name: string, aoa: unknown[][], notes: string[] = [])
       repeats++;
       continue;
     }
-    if (label(r)) {
-      labels++;
-      continue;
-    }
     const out = r.slice(0, width);
     while (out.length < width) out.push(null);
-    kept.push(out);
+    body.push(out);
   }
+  // A one-cell line is a heading or a remark ("January", "Note: prices exclude tax") when it is a
+  // note, or when its text doesn't fit a column that otherwise holds dates or numbers. A contact
+  // with only a name, or an order number with nothing else, is a real record and stays.
+  const typed = headers.map((_, j) => {
+    const vals = body.filter((r) => filled(r) > 1).slice(0, 2000).map((r) => r[j]).filter(isText);
+    return vals.length > 0 && vals.filter((v) => parseDate(v) !== null || parseNumber(v) !== null).length / vals.length >= 0.8;
+  });
+  const isLabel = (r: unknown[]) => {
+    if (headers.length < 3 || filled(r) !== 1) return false;
+    const j = r.findIndex(isText);
+    if (j === -1) return false;
+    const v = (r[j] as string).trim();
+    return NOTE_RE.test(v) || (typed[j] && parseDate(v) === null && parseNumber(v) === null);
+  };
+  const kept = body.filter((r) => !isLabel(r));
+  const labels = body.length - kept.length;
   if (repeats > 0) notes.push(`Left out ${repeats} repeated header row${repeats > 1 ? 's' : ''} (the column names appearing again inside the data).`);
   if (labels > 0) notes.push(`Left out ${labels} line${labels > 1 ? 's' : ''} with only a heading or note in one cell (such as “January”).`);
   if (totals > 0) notes.push(`Left out ${totals} “Total” row${totals > 1 ? 's' : ''}, so nothing is counted twice. The dashboard calculates its own totals.`);
-  return unpivotMonths({ name, headers, rows: kept, notes }, rows[0], title);
+  return unpivotMonths({ name, headers, rows: kept, notes }, rows[0], titleRows, name);
 }
 
 const MONTH_NAMES = 'january february march april may june july august september october november december'.split(' ');
 const THIS_YEAR = new Date().getFullYear();
+/** "Jan-99" is 1999, "Jan-24" is 2024: two-digit years up to ten years ahead are this century. */
+const fullYear = (y: string) => (y.length === 4 ? Number(y) : Number(y) <= (THIS_YEAR % 100) + 10 ? 2000 + Number(y) : 1900 + Number(y));
+const plausibleYear = (y: number) => y >= 1990 && y <= THIS_YEAR + 1;
 
 /** A column heading that names a month: "Jan", "January 2024", "Jan-24", "2024-01", "1月", "2024年1月", or an Excel date. */
 export function monthHeading(v: unknown): { month: number; year: number | null } | null {
@@ -84,13 +110,12 @@ export function monthHeading(v: unknown): { month: number; year: number | null }
   }
   if (typeof v !== 'string') return null;
   const t = v.trim().toLowerCase();
-  const fixYear = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
   let m = /^([a-z]{3,9})\.?(?:[\s\-/']+(\d{4}|\d{2}))?$/.exec(t);
   if (m) {
     // "Jan", "Sept", "January": a prefix of the full name, at least three letters.
     const name = m[1];
     const i = MONTH_NAMES.findIndex((n) => n.startsWith(name));
-    return i === -1 ? null : { month: i, year: m[2] ? fixYear(m[2]) : null };
+    return i === -1 ? null : { month: i, year: m[2] ? fullYear(m[2]) : null };
   }
   m = /^(\d{4})[-/.](\d{1,2})$/.exec(t) ?? /^(\d{4})年(\d{1,2})月$/.exec(t);
   if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return { month: Number(m[2]) - 1, year: Number(m[1]) };
@@ -99,52 +124,119 @@ export function monthHeading(v: unknown): { month: number; year: number | null }
   return null;
 }
 
-const TOTAL_COL = /^(grand\s*)?totals?$|^(sum|ytd|year\s*to\s*date|full\s*year|annual)$|^(總計|合計|小計|全年)$/i;
+/** Years written as years, not as part of a date ("Generated 2025-01-03" is not a report year). */
+const yearsIn = (text: string) => [...new Set((text.match(/(?<![\d\-/.])(?:19|20)\d{2}(?![\d]|[-/.]\d)/g) ?? []).map(Number).filter(plausibleYear))];
+/** Column headings that hold identifiers, which stay with each row even when they are numbers. */
+const ID_COL = /(^|\b|_)(id|no\.?|nbr|num|number|code|sku|zip|postal|phone|ref)$|#|^(store|branch|shop|location|site)$/i;
+const YEAR_COL = /^(year|yr|fiscal\s*year|fy|年|年度)$/i;
+/** Row labels that name a measure, as in a profit-and-loss sheet (Revenue / Units / Margin % by month). */
+const METRIC_RE = /revenue|sales|income|units|qty|quantity|orders|profit|cost|margin|expenses?|spend|budget|customers|visits|sessions|clicks|conversions|rate|%|營收|銷售|數量|成本|毛利|費用/i;
 
 /**
  * A sheet with one column per month (Region, Jan, Feb, Mar …) is turned into one row per month
  * (Region, Month, Value), so the dashboard can draw the trend instead of showing each month as
  * its own unrelated number. Only when at least three headings are consecutive months with numbers
- * under them; a "Total" column next to them is dropped, since it would count everything twice.
+ * under them. Other number columns (a "2024 Total", "Q1", "Annual Budget") are left out: copied
+ * onto every month row they would be counted twelve times. A "Year" column dates each row.
  */
-function unpivotMonths(raw: RawTable, headerCells: unknown[], title: string): RawTable {
+function unpivotMonths(raw: RawTable, headerCells: unknown[], titleRows: unknown[][], fileName: string): RawTable {
   const months = raw.headers.map((_, i) => ({ i, m: monthHeading(headerCells[i]) })).filter((x) => x.m !== null) as { i: number; m: { month: number; year: number | null } }[];
   if (months.length < 3 || raw.rows.length === 0) return raw;
   // Consecutive months (a fiscal year may run Jul … Jun, so December can roll over to January).
   for (let k = 1; k < months.length; k++) if (months[k].m.month !== (months[k - 1].m.month + 1) % 12) return raw;
-  const cells = raw.rows.flatMap((r) => months.map(({ i }) => r[i])).filter((v) => v != null && String(v).trim() !== '');
-  const numeric = cells.filter((v) => typeof v === 'number' || /^[-+(]?[$€£¥]?\s*[\d.,]+\)?%?$/.test(String(v).trim())).length;
-  if (cells.length === 0 || numeric / cells.length < 0.8) return raw;
+  const cells = raw.rows.flatMap((r) => months.map(({ i }) => r[i])).filter(isFilled);
+  if (cells.length === 0 || cells.filter(isNumberish).length / cells.length < 0.8) return raw;
 
   const notes = raw.notes ?? [];
-  let first = months[0].m.year;
-  if (first === null) {
-    const found = [...new Set(title.match(/(?<!\d)(?:19|20)\d{2}(?!\d)/g) ?? [])];
-    first = found.length === 1 ? Number(found[0]) : THIS_YEAR;
-    notes.push(found.length === 1 ? `The month columns have no year; ${first} was taken from the title.` : `The month columns have no year, so they are shown as ${first}.`);
-  }
-  // Each month's date, rolling over into the next year after December.
-  let y: number = first;
-  const dates = months.map(({ m }, k) => {
-    if (m.year !== null) y = m.year;
-    else if (k > 0 && m.month < months[k - 1].m.month) y++;
-    return `${y}-${String(m.month + 1).padStart(2, '0')}-01`;
-  });
-  // Excel month headings are dates; name them as months, not "Mon Jan 01 2024 00:00:00 GMT…".
-  const heading = (k: number) => (headerCells[months[k].i] instanceof Date ? `${MONTH_NAMES[months[k].m.month].slice(0, 3).replace(/^./, (c) => c.toUpperCase())} ${dates[k].slice(0, 4)}` : raw.headers[months[k].i]);
   const monthIdx = new Set(months.map((x) => x.i));
-  const dropped = raw.headers.map((h, i) => (!monthIdx.has(i) && TOTAL_COL.test(h.trim()) ? i : -1)).filter((i) => i >= 0);
-  const keep = raw.headers.map((_, i) => i).filter((i) => !monthIdx.has(i) && !dropped.includes(i));
+  const others = raw.headers.map((_, i) => i).filter((i) => !monthIdx.has(i));
+  const yearCol = others.find((i) => YEAR_COL.test(raw.headers[i].trim()) && raw.rows.every((r) => !isFilled(r[i]) || plausibleYear(Number(r[i]))));
+  const numberCol = (i: number) => {
+    const vals = raw.rows.map((r) => r[i]).filter(isFilled);
+    return vals.length > 0 && vals.filter(isNumberish).length / vals.length >= 0.8;
+  };
+  const dropped = others.filter((i) => i !== yearCol && numberCol(i) && !ID_COL.test(raw.headers[i].trim()));
+  const keep = others.filter((i) => i !== yearCol && !dropped.includes(i));
+
+  // Years written over the month columns, one per group ("2023" over Oct–Dec, "2024" over Jan–Mar).
+  const band = titleRows.length ? titleRows[titleRows.length - 1] : [];
+  const bandYear = (i: number) => {
+    for (let j = i; j >= 0; j--) {
+      const t = String(band[j] ?? '').trim();
+      if (/^\d{4}$/.test(t) && plausibleYear(Number(t))) return Number(t);
+    }
+    return null;
+  };
+  const useBand = months[0].m.year === null && yearCol === undefined && bandYear(months[0].i) !== null;
+
+  // The year of the first month, when neither the headings nor a Year column say.
+  let first = months[0].m.year ?? THIS_YEAR;
+  const wraps = months.some((x, k) => k > 0 && x.m.month < months[k - 1].m.month);
+  if (months[0].m.year === null && yearCol === undefined) {
+    const titleText = titleRows.flat().map(String).join(' ');
+    const fy = /\bFY\s*'?(\d{4}|\d{2})\b/i.exec(titleText + ' ' + fileName);
+    const sources: [string, string][] = [
+      [titleText, 'the title'],
+      [others.map((i) => raw.headers[i]).join(' '), 'the column names'],
+      [fileName, 'the file name'],
+    ];
+    const found = yearsIn(sources.map((s) => s[0]).join(' '));
+    const from = sources.find(([t]) => yearsIn(t).length > 0)?.[1] ?? 'the title';
+    if (useBand) {
+      notes.push('The years were taken from the row above the month columns.');
+    } else if (fy && plausibleYear(fullYear(fy[1]))) {
+      // Most fiscal years are named after the year they end in (FY2024 = Jul 2023 – Jun 2024).
+      first = fullYear(fy[1]) - (wraps ? 1 : 0);
+      notes.push(`The month columns have no year; ${fy[0].trim()} was read as ${wraps ? `${first}–${first + 1}` : first}.`);
+    } else if (found.length === 1) {
+      first = found[0];
+      notes.push(`The month columns have no year; ${first} was taken from ${from}.`);
+    } else {
+      notes.push(`The month columns have no year, so they are shown as ${first}.`);
+    }
+  }
+  // Each month's year: from its heading, the band above, or counting on from the first one.
+  const yearsFrom = (start: number) => {
+    let y = start;
+    return months.map(({ i, m }, k) => {
+      if (m.year !== null) y = m.year;
+      else if (useBand) y = bandYear(i) ?? y;
+      else if (k > 0 && m.month < months[k - 1].m.month) y++;
+      return y;
+    });
+  };
+  const dateOf = (y: number, k: number) => `${y}-${String(months[k].m.month + 1).padStart(2, '0')}-01`;
+  const fixed = yearsFrom(first);
+
+  // Excel month headings are dates; name them as months, not "Mon Jan 01 2024 00:00:00 GMT…".
+  const heading = (k: number) => (headerCells[months[k].i] instanceof Date ? `${MONTH_NAMES[months[k].m.month].slice(0, 3).replace(/^./, (c) => c.toUpperCase())} ${fixed[k]}` : raw.headers[months[k].i]);
+  const many = dropped.length > 1;
+  const leftOut = dropped.length
+    ? ` ${dropped.map((i) => `“${raw.headers[i]}”`).join(', ')} ${many ? 'were' : 'was'} left out: ${many ? 'they are' : 'it is'} not one figure per month, and copied onto every month ${many ? 'they' : 'it'} would be counted again and again.`
+    : '';
+
+  // A profit-and-loss layout: each row is a different measure (Revenue, Units sold, Margin %).
+  // Adding those together means nothing, so each becomes its own column, one row per month.
+  const labelCol = keep.length === 1 ? keep[0] : undefined;
+  const labels = labelCol === undefined ? [] : raw.rows.map((r) => String(r[labelCol] ?? '').trim());
+  if (labelCol !== undefined && yearCol === undefined && new Set(labels).size === labels.length && labels.filter((l) => METRIC_RE.test(l)).length >= 2) {
+    const rows = months.map((_, k) => [dateOf(fixed[k], k), ...raw.rows.map((r) => r[months[k].i])]);
+    notes.push(`This sheet lists one measure per row and one column per month (${heading(0)} … ${heading(months.length - 1)}); it is shown with one column per measure and one row per month.` + leftOut);
+    return { ...raw, headers: cleanHeaders(['Month', ...labels], labels.length + 1), rows, notes };
+  }
+
   const rows: unknown[][] = [];
   for (const r of raw.rows) {
+    const ys = yearCol === undefined ? fixed : yearsFrom(Number(r[yearCol]));
     months.forEach(({ i }, k) => {
-      if (r[i] == null || String(r[i]).trim() === '') return;
-      rows.push([...keep.map((j) => r[j]), dates[k], r[i]]);
+      if (!isFilled(r[i])) return;
+      rows.push([...keep.map((j) => r[j]), dateOf(ys[k], k), r[i]]);
     });
   }
   notes.push(
     `This sheet has one column per month (${heading(0)} … ${heading(months.length - 1)}); it is shown as one row per month so the trend can be drawn.` +
-      (dropped.length ? ` The ${dropped.map((i) => `“${raw.headers[i]}”`).join(', ')} column was left out, so nothing is counted twice.` : ''),
+      (yearCol !== undefined ? ` Each row’s year comes from “${raw.headers[yearCol]}”.` : '') +
+      leftOut,
   );
   const headers = cleanHeaders([...keep.map((j) => raw.headers[j]), 'Month', 'Value'], keep.length + 2);
   return { ...raw, headers, rows, notes };

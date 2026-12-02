@@ -1,7 +1,7 @@
 // Files the way customers actually export them. Each case was a real failure before it was
 // fixed: the dashboard either showed a wrong number with no warning, or lost the date axis.
 import { describe, expect, it } from 'vitest';
-import { aggregate, defaultAgg, pickMeasures } from './aggregate';
+import { aggregate, applyFilters, dateExtent, defaultAgg, kpi, pickDateColumn, pickMeasures, previousRange } from './aggregate';
 import { presetRange } from '../components/FilterBar';
 import { buildDataset, parseDate, setColumnType } from './infer';
 import { decodeText, parseCsvText, parseFile, toRawTable } from './parse';
@@ -263,14 +263,19 @@ describe('one column per month ("wide" sheets)', () => {
     expect(ds.rows[0][1]).toBe(Date.UTC(2024, 0, 1));
     expect(sum(text, 'Value')).toBe(750);
     expect(raw.notes?.join(' ')).toMatch(/2024 was taken from the title/);
-    expect(raw.notes?.join(' ')).toMatch(/“Total” column was left out/);
+    expect(raw.notes?.join(' ')).toMatch(/“Total” was left out/);
   });
 
   it('reads years from the headings and rolls a July–June year over into January', () => {
     const named = open('Item,Jan-24,Feb-24,Mar-24\na,1,2,3\n').ds;
     expect(named.rows.map((r) => r[1])).toEqual([Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)]);
-    const fiscal = open('FY 2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n').ds;
-    expect(fiscal.rows.map((r) => new Date(r[1] as number).toISOString().slice(0, 7))).toEqual(['2023-07', '2023-08', '2023-09', '2023-10', '2023-11', '2023-12', '2024-01', '2024-02']);
+    // Most companies name a fiscal year after the year it ends in: FY 2023 runs Jul 2022 – Jun 2023.
+    const fy = open('FY 2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n');
+    expect(fy.ds.rows.map((r) => new Date(r[1] as number).toISOString().slice(0, 7))).toEqual(['2022-07', '2022-08', '2022-09', '2022-10', '2022-11', '2022-12', '2023-01', '2023-02']);
+    expect(fy.raw.notes?.join(' ')).toMatch(/FY 2023 was read as 2022–2023/);
+    // A plain year in the title is the year the first month is in.
+    const plain = open('2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n').ds;
+    expect(new Date(plain.rows[0][1] as number).toISOString().slice(0, 7)).toBe('2023-07');
     const chinese = open('門市,2024年1月,2024年2月,2024年3月\n台北,5,6,7\n').ds;
     expect(chinese.rows.map((r) => r[1])).toEqual([Date.UTC(2024, 0, 1), Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)]);
   });
@@ -289,5 +294,120 @@ describe('one column per month ("wide" sheets)', () => {
     expect(open('Region,Jan,Mar,May\nNorth,1,2,3\n').raw.headers).toEqual(['Region', 'Jan', 'Mar', 'May']);
     expect(open('Shift,Jan,Feb,Mar\nMorning,Ann,Bob,Cy\nEvening,Dee,Ed,Flo\n').raw.headers).toEqual(['Shift', 'Jan', 'Feb', 'Mar']);
     expect(open('Date,Region,Revenue\n2024-01-05,North,100\n').raw.headers).toEqual(['Date', 'Region', 'Revenue']);
+  });
+});
+
+describe('second review, 2026-12-02: wide sheets and report layouts', () => {
+  const kpis = (text: string) => {
+    const { ds } = open(text);
+    return Object.fromEntries(pickMeasures(ds, 5).map((m) => [m.name, aggregate(ds.rows.map((r) => r[m.index]), defaultAgg(m, ds))]));
+  };
+  const months12 = (v: number) => Array(12).fill(v).join(',');
+  const MONTHS = 'Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec';
+
+  it('leaves out every other number column of a month-by-month sheet, whatever it is called', () => {
+    // Why: copied onto each month row, a "2024 Total" of 1,200 was added twelve times and became
+    // the first KPI card at 12× the real figure, with no warning.
+    for (const extra of ['2024 Total', 'Total Sales', 'FY Total', 'Total:', 'Annual Budget']) {
+      const text = `Region,${MONTHS},${extra}\nNorth,${months12(100)},1200\nSouth,${months12(50)},600\n`;
+      const { raw } = open(text);
+      expect(raw.headers, extra).toEqual(['Region', 'Month', 'Value']);
+      expect(kpis(text), extra).toEqual({ Value: 1800 });
+      expect(raw.notes?.join(' '), extra).toContain(`“${extra}” was left out`);
+    }
+    expect(kpis('Region,2023,2024,Jan 2025,Feb 2025,Mar 2025\nNorth,1200,1300,100,110,120\n')).toEqual({ Value: 330 });
+  });
+
+  it('leaves quarter subtotals between the months out, so each quarter is not counted three times', () => {
+    const text = 'Region,Jan,Feb,Mar,Q1,Apr,May,Jun,Q2\nNorth,50,50,50,150,50,50,50,150\nSouth,100,100,100,300,100,100,100,300\n';
+    expect(open(text).raw.headers).toEqual(['Region', 'Month', 'Value']);
+    expect(kpis(text)).toEqual({ Value: 900 });
+  });
+
+  it('keeps an identifier column such as a store number with each month row', () => {
+    const { raw } = open(`Store #,Region,${MONTHS}\n101,North,${months12(1)}\n102,South,${months12(2)}\n`);
+    expect(raw.headers).toEqual(['Store #', 'Region', 'Month', 'Value']);
+  });
+
+  it('dates each row by its Year column instead of adding different years together', () => {
+    const { ds, raw } = open('Region,Year,Jan,Feb,Mar\nNorth,2023,100,100,100\nNorth,2024,200,200,200\n');
+    expect(raw.headers).toEqual(['Region', 'Month', 'Value']);
+    const byMonth = new Map<number, number>();
+    for (const r of ds.rows) byMonth.set(r[1] as number, (byMonth.get(r[1] as number) ?? 0) + (r[2] as number));
+    expect(byMonth.get(Date.UTC(2023, 0, 1))).toBe(100);
+    expect(byMonth.get(Date.UTC(2024, 0, 1))).toBe(200);
+    expect(byMonth.size).toBe(6);
+  });
+
+  it('finds the year where reports put it, and does not invent one from a file number or a date', () => {
+    const firstOf = (text: string, name = 't.csv') => buildDataset(parseCsvText(name, text)).rows[0][1];
+    // Years written over each group of months.
+    const band = buildDataset(parseCsvText('t.csv', ',2023,,,2024,,\nRegion,Oct,Nov,Dec,Jan,Feb,Mar\nNorth,1,1,1,1,1,1\n'));
+    expect(band.rows.map((r) => new Date(r[1] as number).toISOString().slice(0, 7))).toEqual(['2023-10', '2023-11', '2023-12', '2024-01', '2024-02', '2024-03']);
+    // A report year in the title is not outvoted by the date it was generated.
+    expect(firstOf('Sales 2024\nGenerated 2025-01-03\nRegion,Jan,Feb,Mar\nNorth,1,2,3\n')).toBe(Date.UTC(2024, 0, 1));
+    // The year in a total column's name.
+    expect(firstOf('Region,Jan,Feb,Mar,2024 Total\nNorth,1,2,3,6\n')).toBe(Date.UTC(2024, 0, 1));
+    expect(open('Region,Jan,Feb,Mar,2024 Total\nNorth,1,2,3,6\n').raw.notes?.join(' ')).toMatch(/2024 was taken from the column names/);
+    // A store number in the file name is not a year.
+    expect(new Date(firstOf('Region,Jan,Feb,Mar\nNorth,1,2,3\n', 'store_2051_report.csv') as number).getUTCFullYear()).toBe(new Date().getFullYear());
+    // Two-digit years from last century.
+    expect(firstOf('Item,Jan-99,Feb-99,Mar-99\na,1,2,3\n')).toBe(Date.UTC(1999, 0, 1));
+  });
+
+  it('keeps real records whose text happens to end in "total"', () => {
+    // Why: a product called "Colgate Total" or a note about "the order total" made the whole
+    // order disappear, and the note told the customer it had been a totals line.
+    expect(sum('Date,Product,Revenue\n2024-01-05,Colgate Total,40\n2024-01-06,Crest,20\n2024-01-07,Colgate Total,41\n', 'Revenue')).toBe(101);
+    expect(sum('Date,Note,Revenue\n2024-01-05,10% off the order total,250\n2024-01-06,,400\n', 'Revenue')).toBe(650);
+    // Excel's group subtotal lines still go.
+    expect(sum('Region,Product,Revenue\nEast,A,10\nEast,B,20\nEast Total,,30\nWest,A,5\nWest Total,,5\nGrand Total,,35\n', 'Revenue')).toBe(35);
+  });
+
+  it('keeps a record that has only one cell filled in, but still drops headings and notes', () => {
+    // Why: a contact with only a name, or a cancelled order with only its number, is a real row.
+    expect(open('Name,Email,Phone,Company\nAda,ada@x.com,555,Acme\nBob,,,\nCy,,,\nDee,dee@x.com,556,Beta\n').ds.rows).toHaveLength(4);
+    expect(open('Order,Date,Revenue\nA-1,2024-01-05,10\nA-2,,\nA-3,2024-01-07,30\n').ds.rows).toHaveLength(3);
+    const { ds } = open('Date,Region,Revenue\nJanuary,,\n2024-01-05,North,100\n2024-01-06,South,200\nNote: prices exclude tax,,\n');
+    expect(ds.rows).toHaveLength(2);
+    expect(ds.columns[0].type).toBe('date');
+  });
+
+  it('averages a margin written in percentage points, and adds up one written in money', () => {
+    expect(kpis('Date,Gross Margin\n2024-01-01,35.5\n2024-01-02,42.0\n2024-01-03,28.25\n')).toEqual({ 'Gross Margin': 35.25 });
+    expect(kpis('Date,Gross Margin\n2024-01-01,$35.50\n2024-01-02,$42.00\n')).toEqual({ 'Gross Margin': 77.5 });
+  });
+
+  it('turns a profit-and-loss sheet (one measure per row) into one column per measure', () => {
+    // Why: adding dollars, units and percentages into one "Value" made a meaningless headline.
+    const text = 'Line,Jan,Feb,Mar\nRevenue,1000,1100,1200\nUnits sold,10,11,12\nGross margin %,30,31,32\n';
+    const { raw, ds } = open(text);
+    expect(raw.headers).toEqual(['Month', 'Revenue', 'Units sold', 'Gross margin %']);
+    expect(ds.rows).toHaveLength(3);
+    expect(kpis(text)).toMatchObject({ Revenue: 3300, 'Units sold': 33 });
+  });
+
+  it('reshapes month columns written with a currency or the accounting dash for zero', () => {
+    expect(open('門市,1月,2月,3月\n台北,"NT$1,200","NT$1,300","NT$1,400"\n').raw.headers).toEqual(['門市', 'Month', 'Value']);
+    expect(sum('Region,Jan,Feb,Mar\nNorth,$ -,$ -,$ 100\nSouth,$ 50,$ -,$ -\n', 'Value')).toBe(150);
+  });
+
+  it('compares "Last 12 months" with the 12 months before it, even across 29 February', () => {
+    // Why: stepping back 366 days took 13 months and showed a -7.7% drop in flat sales.
+    const lines = ['Month,Revenue'];
+    for (let y = 2022; y <= 2024; y++) for (let m = 1; m <= 12; m++) lines.push(`${y}-${String(m).padStart(2, '0')}-01,100`);
+    const { ds } = open(lines.join('\n'));
+    const ext = dateExtent(ds.rows, 0)!;
+    const range = presetRange('12m', ext)!;
+    const prev = previousRange(range, ext)!;
+    const now = applyFilters(ds, { range, cats: {} }, 0);
+    const before = applyFilters(ds, { range: prev, cats: {} }, 0);
+    expect([now.length, before.length]).toEqual([12, 12]);
+    expect(kpi('Revenue', now, before, 1, 'sum').delta).toBe(0);
+  });
+
+  it('keeps the trend on a real date column when another column is set to Date by hand', () => {
+    const { ds } = open('Year,Order Date,Revenue\n2023,2024-01-05,10\n2024,2024-02-05,20\n');
+    expect(pickDateColumn(setColumnType(ds, 0, 'date'))?.name).toBe('Order Date');
   });
 });

@@ -64,7 +64,8 @@ export function FilterBar({ dateCol, dateCols, onDateCol, extent, preset, onPres
   const range = filters.range;
   return (
     <div className="filters" role="toolbar" aria-label="Filters">
-      {dateCol && extent && (
+      {/* The column picker stays even when the chosen column has no dates, so it can be switched back. */}
+      {dateCol && (extent || dateCols.length > 1) && (
         <div className="date-filter">
           {dateCols.length > 1 && (
             <label className="chip select-chip">
@@ -78,17 +79,21 @@ export function FilterBar({ dateCol, dateCols, onDateCol, extent, preset, onPres
               </select>
             </label>
           )}
-          <label className="chip select-chip">
-            <span className="chip-label">{dateCol.name}</span>
-            <select value={preset} onChange={(e) => onPreset(e.target.value as Preset)} aria-label="Date range">
-              {PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {preset === 'custom' && range && (
+          {extent ? (
+            <label className="chip select-chip">
+              <span className="chip-label">{dateCol.name}</span>
+              <select value={preset} onChange={(e) => onPreset(e.target.value as Preset)} aria-label="Date range">
+                {PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="chip-label">No dates in “{dateCol.name}”</span>
+          )}
+          {preset === 'custom' && range && extent && (
             <span className="custom-range">
               <input
                 type="date"
