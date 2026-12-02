@@ -174,7 +174,8 @@ function unpivotMonths(raw: RawTable, headerCells: unknown[], titleRows: unknown
   const wraps = months.some((x, k) => k > 0 && x.m.month < months[k - 1].m.month);
   if (months[0].m.year === null && yearCol === undefined) {
     const titleText = titleRows.flat().map(String).join(' ');
-    const fy = /\bFY\s*'?(\d{4}|\d{2})\b/i.exec(titleText + ' ' + fileName);
+    // "FY2024-25" / "FY 2024/25" names both years, so it starts in the first one.
+    const fy = /\bFY\s*'?(\d{4}|\d{2})(?:\s*[-/–]\s*(\d{4}|\d{2}))?\b/i.exec(titleText + ' ' + fileName);
     const sources: [string, string][] = [
       [titleText, 'the title'],
       [others.map((i) => raw.headers[i]).join(' '), 'the column names'],
@@ -186,7 +187,7 @@ function unpivotMonths(raw: RawTable, headerCells: unknown[], titleRows: unknown
       notes.push('The years were taken from the row above the month columns.');
     } else if (fy && plausibleYear(fullYear(fy[1]))) {
       // Most fiscal years are named after the year they end in (FY2024 = Jul 2023 – Jun 2024).
-      first = fullYear(fy[1]) - (wraps ? 1 : 0);
+      first = fullYear(fy[1]) - (wraps && !fy[2] ? 1 : 0);
       notes.push(`The month columns have no year; ${fy[0].trim()} was read as ${wraps ? `${first}–${first + 1}` : first}.`);
     } else if (found.length === 1) {
       first = found[0];

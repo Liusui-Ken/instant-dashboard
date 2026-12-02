@@ -273,6 +273,12 @@ describe('one column per month ("wide" sheets)', () => {
     const fy = open('FY 2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n');
     expect(fy.ds.rows.map((r) => new Date(r[1] as number).toISOString().slice(0, 7))).toEqual(['2022-07', '2022-08', '2022-09', '2022-10', '2022-11', '2022-12', '2023-01', '2023-02']);
     expect(fy.raw.notes?.join(' ')).toMatch(/FY 2023 was read as 2022–2023/);
+    // "FY2024-25" names both years (India, many annual reports): it starts in 2024.
+    for (const t of ['FY2024-25', 'FY 2024/25', 'FY2024-2025']) {
+      const two = open(`${t} budget\nDept,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb,Mar\nOps,1,1,1,1,1,1,1,1,1,1,1,1\n`).ds;
+      expect(new Date(two.rows[0][1] as number).toISOString().slice(0, 7), t).toBe('2024-04');
+      expect(new Date(two.rows[11][1] as number).toISOString().slice(0, 7), t).toBe('2025-03');
+    }
     // A plain year in the title is the year the first month is in.
     const plain = open('2023 budget\nDept,Jul,Aug,Sep,Oct,Nov,Dec,Jan,Feb\nOps,1,1,1,1,1,1,1,1\n').ds;
     expect(new Date(plain.rows[0][1] as number).toISOString().slice(0, 7)).toBe('2023-07');
