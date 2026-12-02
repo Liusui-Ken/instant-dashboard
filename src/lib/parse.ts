@@ -108,10 +108,21 @@ export async function parseFile(file: File): Promise<ParsedFile> {
   }
   if (ext === 'xlsx' || ext === 'xls' || ext === 'xlsm' || ext === 'ods') {
     const XLSX = await import('xlsx');
-    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+    // sheetStubs keeps formula cells that have no saved result, so they can be reported below.
+    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true, sheetStubs: true });
     const tables = wb.SheetNames.map((sheet) => {
-      const aoa = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheet], { header: 1, raw: true, defval: null });
-      return toRawTable(wb.SheetNames.length > 1 ? `${file.name} · ${sheet}` : file.name, aoa);
+      const ws = wb.Sheets[sheet];
+      const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: null });
+      // Formulas saved without their results (common in files written by other programs) read as
+      // empty cells; say so, or a whole Revenue column quietly disappears.
+      const cols = new Set<string>();
+      for (const [ref, cell] of Object.entries(ws)) {
+        if (!ref.startsWith('!') && cell?.f && (cell.v === undefined || cell.t === 'z')) cols.add(XLSX.utils.encode_col(XLSX.utils.decode_cell(ref).c));
+      }
+      const notes = cols.size
+        ? [`Column ${[...cols].join(', ')} has formulas saved without their results, so those cells look empty here. Open the file in Excel, save it, and open it again.`]
+        : [];
+      return toRawTable(wb.SheetNames.length > 1 ? `${file.name} · ${sheet}` : file.name, aoa, notes);
     }).filter((t) => t.headers.length > 0 && t.rows.length > 0);
     return { tables };
   }

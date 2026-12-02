@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { aggregate } from './aggregate';
 import { buildDataset, parseDate, setColumnType } from './infer';
-import { decodeText, parseCsvText } from './parse';
+import { decodeText, parseCsvText, parseFile } from './parse';
 
 const open = (text: string) => {
   const raw = parseCsvText('t.csv', text);
@@ -135,4 +135,20 @@ describe('big files', () => {
     for (let i = 0; i < 300_000; i++) text += `2024-01-${String(1 + (i % 28)).padStart(2, '0')},R${i % 4},1\n`;
     expect(sum(text, 'Revenue')).toBe(300_000);
   }, 60_000);
+});
+
+describe('Excel quirks', () => {
+  it('says so when formula cells were saved without their results, instead of showing them as empty', async () => {
+    // Why: files written by other programs often keep only the formula (=C3*D3). The column then looks
+    // empty and quietly disappears from the dashboard, and the customer wonders where their revenue went.
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.aoa_to_sheet([['Date', 'Units', 'Price', 'Revenue'], ['2024-07-01', 2, 10, null], ['2024-07-02', 3, 10, null]]);
+    ws.D2 = { t: 'n', f: 'B2*C2' };
+    ws.D3 = { t: 'n', f: 'B3*C3' };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sales');
+    const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    const { tables } = await parseFile(new File([bytes], 'export.xlsx'));
+    expect(tables[0].notes?.join(' ')).toMatch(/column D.*formula.*without (their )?results/i);
+  });
 });
